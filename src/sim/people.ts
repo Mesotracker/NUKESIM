@@ -1,9 +1,20 @@
 import * as THREE from 'three';
-import { BlastState, SITES, clamp, evaluateBlastState, getShockArrivalTime, lerp, smoothstep } from './physics';
+import {
+  BlastState,
+  MapId,
+  SITES,
+  YIELD_KT,
+  clamp,
+  evaluateBlastState,
+  getPeakOverpressurePsi,
+  getShockArrivalTime,
+  lerp,
+  smoothstep,
+} from './physics';
 import { getTerrainHeight } from './terrain';
 import { VoxelBuilder } from './voxelBuilder';
 
-type AreaId = 'town' | 'ranch' | 's10000' | 'relay' | 'jumbo' | 'sheds' | 'east';
+type AreaId = 'town' | 'ranch' | 's10000' | 'relay' | 'jumbo' | 'sheds' | 'east' | 'sawmill';
 type HatType = 'fedora' | 'wide' | 'cap' | 'helmet' | 'none';
 type Waypoint = [number, number];
 
@@ -38,40 +49,71 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'town-messenger', name: 'Town messenger', site: 'Engle Junction', area: 'town', coat: 0x434d58, hat: 'cap', path: [[-34, 1.2], [43, 1.2]], speed: 1.43, phase: 0.37 },
   { id: 'town-walker', name: 'Early riser', site: 'Engle Junction', area: 'town', coat: 0x967965, hat: 'wide', path: [[-61, -4.8], [54, -4.8]], speed: 1.14, phase: 0.61 },
   { id: 'town-courier', name: 'Town courier', site: 'Engle Junction', area: 'town', coat: 0x67685c, hat: 'fedora', path: [[-72, 2.5], [-22, 2.5]], speed: 1.26, phase: 0.34 },
+  { id: 'mayor', name: 'Town mayor', site: 'Engle Junction', area: 'town', coat: 0x3b444e, hat: 'fedora', path: [[-26, 29.2], [-10, 29.2]], speed: 0.84, phase: 0.19 },
+  { id: 'town-clerk', name: 'Town clerk', site: 'Engle Junction', area: 'town', coat: 0x645c50, hat: 'fedora', path: [[-8, 29.6], [10, 29.6]], speed: 0.96, phase: 0.51 },
+  { id: 'hardware-clerk', name: 'Hardware clerk', site: 'Engle Junction', area: 'town', coat: 0x6a553f, hat: 'cap', path: [[14, 29.2], [32, 29.2]], speed: 0.92, phase: 0.78 },
+  { id: 'boarding-host', name: 'Boarding house host', site: 'Engle Junction', area: 'town', coat: 0x836b64, hat: 'none', path: [[42, 26.2], [58, 26.2]], speed: 0.88, phase: 0.25 },
+  { id: 'cottage-resident-n', name: 'North cottage resident', site: 'Engle Junction', area: 'town', coat: 0x766454, hat: 'wide', path: [[-54, 29.5], [-38, 29.5]], speed: 0.82, phase: 0.48 },
+  { id: 'alley-walker', name: 'Side-street neighbor', site: 'Engle Junction', area: 'town', coat: 0x5c6858, hat: 'cap', path: [[-60, 26.5], [-60, 39.0]], speed: 0.94, phase: 0.67 },
+  { id: 'postmaster', name: 'Postmaster', site: 'Engle Junction', area: 'town', coat: 0x455262, hat: 'cap', path: [[44, -30.5], [60, -30.5]], speed: 0.91, phase: 0.39 },
+  { id: 'lumber-foreman', name: 'Lumberyard foreman', site: 'Engle Junction', area: 'town', coat: 0x7b563c, hat: 'wide', path: [[-56, -30.5], [-40, -30.5]], speed: 0.97, phase: 0.11 },
+  { id: 'timber-loader', name: 'Timber loader', site: 'Engle Junction', area: 'town', coat: 0x5b644d, hat: 'cap', path: [[-35, -35], [-35, -45]], speed: 1.06, phase: 0.72 },
+  { id: 'cottage-resident-s', name: 'South cottage neighbor', site: 'Engle Junction', area: 'town', coat: 0x7d7160, hat: 'none', path: [[18, -35.5], [34, -35.5]], speed: 0.86, phase: 0.53 },
+  { id: 'blacksmith', name: 'Town blacksmith', site: 'Engle Junction', area: 'town', coat: 0x46484b, hat: 'cap', path: [[4, -35.5], [16, -35.5]], speed: 0.90, phase: 0.29 },
+  { id: 'rail-brakeman', name: 'Railroad brakeman', site: 'Engle Junction', area: 'town', coat: 0x525d69, hat: 'cap', path: [[-30, -54], [24, -54]], speed: 1.12, phase: 0.84 },
 
   { id: 'ranch-caretaker', name: 'Ranch caretaker', site: 'McDonald Ranch', area: 'ranch', coat: 0x7f684c, hat: 'wide', path: [[-8, 11], [-2, 11]], speed: 0.79, phase: 0.28 },
   { id: 'ranch-scientist', name: 'Ranch scientist', site: 'McDonald Ranch', area: 'ranch', coat: 0x6d6b5f, hat: 'fedora', path: [[-4, 15], [7, 15]], speed: 0.96, phase: 0.55 },
   { id: 'ranch-soldier', name: 'Ranch sentry', site: 'McDonald Ranch', area: 'ranch', coat: 0x495743, hat: 'helmet', path: [[12, 7.5], [24, 7.5]], speed: 1.04, phase: 0.24 },
   { id: 'ranch-mechanic', name: 'Motor-pool driver', site: 'McDonald Ranch', area: 'ranch', coat: 0x51594a, hat: 'cap', path: [[16, -9], [28, -9]], speed: 1.12, phase: 0.72 },
+  { id: 'ranch-hand', name: 'Ranch hand', site: 'McDonald Ranch', area: 'ranch', coat: 0x876a4a, hat: 'wide', path: [[-18, 12], [-18, -6]], speed: 0.92, phase: 0.41 },
+  { id: 'ranch-cook', name: 'Field cook', site: 'McDonald Ranch', area: 'ranch', coat: 0x8f8574, hat: 'none', path: [[-10, -14], [4, -14]], speed: 0.85, phase: 0.68 },
 
   { id: 's10-radio', name: 'Radio technician', site: 'South-10000 Camp', area: 's10000', coat: 0x4e5c49, hat: 'cap', path: [[-18, 13], [-29, 13]], speed: 0.95, phase: 0.41 },
   { id: 's10-guard', name: 'Camp guard', site: 'South-10000 Camp', area: 's10000', coat: 0x46533d, hat: 'helmet', path: [[16, 10], [28, 10]], speed: 0.84, phase: 0.18 },
   { id: 's10-mess', name: 'Mess hall worker', site: 'South-10000 Camp', area: 's10000', coat: 0x938874, hat: 'none', path: [[-14, 29], [-14, 48]], speed: 1.0, phase: 0.64 },
   { id: 's10-officer', name: 'Duty officer', site: 'South-10000 Camp', area: 's10000', coat: 0x566148, hat: 'cap', path: [[15, 28], [15, 49]], speed: 0.91, phase: 0.33 },
   { id: 's10-runner', name: 'Signal runner', site: 'South-10000 Camp', area: 's10000', coat: 0x5d5b50, hat: 'none', path: [[-8, 13], [8, 13]], speed: 1.35, phase: 0.58 },
+  { id: 's10-medic', name: 'Medical orderly', site: 'South-10000 Camp', area: 's10000', coat: 0x8f8a7c, hat: 'cap', path: [[-36, 18], [-22, 18]], speed: 0.97, phase: 0.14 },
+  { id: 's10-photographer', name: 'Camera technician', site: 'South-10000 Camp', area: 's10000', coat: 0x565d63, hat: 'fedora', path: [[6, -12], [22, -12]], speed: 0.88, phase: 0.49 },
+  { id: 's10-meteorologist', name: 'Weather observer', site: 'South-10000 Camp', area: 's10000', coat: 0x626558, hat: 'fedora', path: [[-22, -14], [-8, -14]], speed: 0.93, phase: 0.77 },
+  { id: 's10-driver', name: 'Convoy driver', site: 'South-10000 Camp', area: 's10000', coat: 0x4d5742, hat: 'cap', path: [[22, 24], [36, 24]], speed: 1.05, phase: 0.21 },
 
   { id: 'relay-operator', name: 'Relay operator', site: 'Relay Camp', area: 'relay', coat: 0x4c5848, hat: 'cap', path: [[-8, 9], [5, 9]], speed: 0.88, phase: 0.18 },
   { id: 'relay-sentry', name: 'Relay camp sentry', site: 'Relay Camp', area: 'relay', coat: 0x525d45, hat: 'helmet', path: [[-10, 16], [8, 16]], speed: 0.86, phase: 0.61 },
   { id: 'relay-driver', name: 'Relay camp driver', site: 'Relay Camp', area: 'relay', coat: 0x786958, hat: 'cap', path: [[-24, 5], [-24, 18]], speed: 1.01, phase: 0.37 },
+  { id: 'relay-medic', name: 'Relay corpsman', site: 'Relay Camp', area: 'relay', coat: 0x888171, hat: 'helmet', path: [[-14, -10], [6, -10]], speed: 0.94, phase: 0.82 },
+  { id: 'relay-tech', name: 'Line technician', site: 'Relay Camp', area: 'relay', coat: 0x5b6352, hat: 'cap', path: [[14, 4], [14, 18]], speed: 0.90, phase: 0.46 },
 
   { id: 'jumbo-engineer', name: 'Jumbo engineer', site: 'Jumbo Compound', area: 'jumbo', coat: 0x59626b, hat: 'helmet', path: [[-6, -7], [5, -7]], speed: 0.87, phase: 0.24 },
   { id: 'jumbo-rigger', name: 'Gantry rigger', site: 'Jumbo Compound', area: 'jumbo', coat: 0x78664e, hat: 'cap', path: [[-3, 10], [5, 10]], speed: 0.95, phase: 0.64 },
+  { id: 'jumbo-inspector', name: 'Ordnance inspector', site: 'Jumbo Compound', area: 'jumbo', coat: 0x626658, hat: 'fedora', path: [[-14, 2], [-14, 14]], speed: 0.91, phase: 0.43 },
 
   { id: 'sheds-cameraman', name: 'Camera operator', site: 'Test Sheds', area: 'sheds', coat: 0x4e565f, hat: 'cap', path: [[6, -19], [17, -19]], speed: 0.89, phase: 0.31 },
   { id: 'sheds-technician', name: 'Field technician', site: 'Test Sheds', area: 'sheds', coat: 0x6b665b, hat: 'fedora', path: [[27, 2], [35, 2]], speed: 1.02, phase: 0.58 },
+  { id: 'sheds-engineer', name: 'Blast engineer', site: 'Test Sheds', area: 'sheds', coat: 0x555c4e, hat: 'helmet', path: [[-20, -10], [-6, -10]], speed: 0.94, phase: 0.16 },
+  { id: 'sheds-surveyor', name: 'Gauge surveyor', site: 'Test Sheds', area: 'sheds', coat: 0x756651, hat: 'wide', path: [[14, 8], [26, 8]], speed: 0.88, phase: 0.79 },
+
   { id: 'east-sentry', name: 'East outpost sentry', site: 'East-1600 Outpost', area: 'east', coat: 0x566147, hat: 'helmet', path: [[-8, 7], [8, 7]], speed: 0.9, phase: 0.22 },
+  { id: 'east-observer', name: 'East range observer', site: 'East-1600 Outpost', area: 'east', coat: 0x655f51, hat: 'fedora', path: [[-12, -8], [6, -8]], speed: 0.95, phase: 0.62 },
+
+  { id: 'sawmill-ranger', name: 'Forest ranger', site: 'Riverside Post', area: 'sawmill', coat: 0x4c6244, hat: 'wide', path: [[-12, 10], [6, 10]], speed: 0.91, phase: 0.15 },
+  { id: 'sawmill-foreman', name: 'Sawmill foreman', site: 'Riverside Post', area: 'sawmill', coat: 0x7a4e36, hat: 'cap', path: [[-14, -8], [4, -8]], speed: 0.89, phase: 0.47 },
+  { id: 'sawmill-millwright', name: 'Millwright', site: 'Riverside Post', area: 'sawmill', coat: 0x5d574d, hat: 'cap', path: [[10, -12], [10, 6]], speed: 0.96, phase: 0.74 },
+  { id: 'sawmill-watchman', name: 'Bridge watchman', site: 'Riverside Post', area: 'sawmill', coat: 0x4c5864, hat: 'helmet', path: [[-18, -4], [-18, 12]], speed: 0.86, phase: 0.31 },
 ];
 
 export const PEOPLE_CATALOG = DEFINITIONS.map(({ id, name, site }) => ({ id, name, site }));
 
 const AREA_CENTERS: Record<AreaId, { x: number; z: number; yaw: number; radius: number; pad: number }> = {
-  town: { x: SITES.town.x, z: SITES.town.z, yaw: -Math.PI * 0.75, radius: 112, pad: 0.14 },
+  town: { x: SITES.town.x, z: SITES.town.z, yaw: -Math.PI * 0.75, radius: 118, pad: 0.14 },
   ranch: { x: SITES.ranch.x, z: SITES.ranch.z, yaw: 0, radius: 84, pad: 0.14 },
   s10000: { x: SITES.s10000.x, z: SITES.s10000.z, yaw: 0, radius: 136, pad: 0.14 },
   relay: { x: -120, z: 4600, yaw: 0, radius: 82, pad: 0 },
   jumbo: { x: SITES.jumbo.x, z: SITES.jumbo.z, yaw: 0, radius: 62, pad: 0.14 },
   sheds: { x: SITES.sheds.x, z: SITES.sheds.z, yaw: 0, radius: 70, pad: 0.14 },
   east: { x: 1580, z: -320, yaw: 0, radius: 54, pad: 0 },
+  sawmill: { x: -325, z: 155, yaw: 0, radius: 50, pad: 0.14 },
 };
 
 // Approximate collision footprints of Engle Junction buildings. The character can
@@ -83,6 +125,10 @@ const TOWN_BUILDINGS: Array<[number, number, number, number]> = [
   [32, -22, 13, 18], [58, -22, 11, 9],
   [-70, 16, 10, 8], [-70, -16, 10, 8], [72, 14, 9.5, 7.5], [74, -14, 9.5, 7.5],
   [-8, -32, 9, 7], [-6, -46, 16, 8],
+  // Expanded north/south avenues
+  [-20, 38, 16, 10], [22, 38, 14, 9.5], [68, 34, 14, 10],
+  [52, -38, 10, 8], [-50, -38, 11, 8],
+  [-46, 38, 10, 7.5], [2, 38, 10, 7.5], [26, -42, 10.5, 8], [-74, 34, 10, 8],
 ];
 
 function toWorld(area: AreaId, p: Waypoint): THREE.Vector2 {
@@ -183,7 +229,6 @@ interface Agent {
   stride: number;
   manual: boolean;
   manualWalking: boolean;
-  shockArrival: number;
   eyeHeight: number;
 }
 
@@ -203,9 +248,10 @@ export interface PeopleSystem {
   getEye: (id: string, out: THREE.Vector3) => THREE.Vector3 | null;
   getYaw: (id: string) => number;
   pick: (raycaster: THREE.Raycaster) => string | null;
+  dispose: () => void;
 }
 
-export function createPeopleSystem(): PeopleSystem {
+export function createPeopleSystem(mapId: MapId = 'desert', initialYieldKt = YIELD_KT): PeopleSystem {
   const group = new THREE.Group();
   group.name = 'WalkingResidents';
 
@@ -225,6 +271,7 @@ export function createPeopleSystem(): PeopleSystem {
 
   const agents: Agent[] = [];
   const byId = new Map<string, Agent>();
+  const disposableGeos: THREE.BufferGeometry[] = [];
 
   const samplePath = (a: Agent, out: THREE.Vector2): number => {
     let rem = ((a.travel % a.length) + a.length) % a.length;
@@ -286,7 +333,9 @@ export function createPeopleSystem(): PeopleSystem {
     } else {
       torsoVB.addCentered(0, 1.80, 0.035, 0.29, 0.075, 0.28, 0x342d29, 0.02);
     }
-    body.add(new THREE.Mesh(torsoVB.build(), material));
+    const torsoGeo = torsoVB.build();
+    disposableGeos.push(torsoGeo);
+    body.add(new THREE.Mesh(torsoGeo, material));
 
     const arms: [THREE.Group, THREE.Group] = [new THREE.Group(), new THREE.Group()];
     const legs: [THREE.Group, THREE.Group] = [new THREE.Group(), new THREE.Group()];
@@ -296,15 +345,19 @@ export function createPeopleSystem(): PeopleSystem {
       const armVB = new VoxelBuilder(450900 + i * 7 + side);
       armVB.addCentered(0, -0.48, 0, 0.21, 0.49, 0.24, def.coat, 0.03);
       armVB.addCentered(0, -0.68, -0.02, 0.18, 0.22, 0.19, skin, 0.02);
+      const armGeo = armVB.build();
+      disposableGeos.push(armGeo);
       arms[side].position.set(sign * 0.36, 1.41, 0);
-      arms[side].add(new THREE.Mesh(armVB.build(), material));
+      arms[side].add(new THREE.Mesh(armGeo, material));
       body.add(arms[side]);
 
       const legVB = new VoxelBuilder(451100 + i * 7 + side);
       legVB.addCentered(0, -0.61, 0, 0.20, 0.62, 0.23, pants, 0.03);
       legVB.addCentered(0, -0.80, -0.065, 0.25, 0.23, 0.34, 0x292b29, 0.02);
+      const legGeo = legVB.build();
+      disposableGeos.push(legGeo);
       legs[side].position.set(sign * 0.14, 0.79, 0);
-      legs[side].add(new THREE.Mesh(legVB.build(), material));
+      legs[side].add(new THREE.Mesh(legGeo, material));
       body.add(legs[side]);
     }
 
@@ -324,7 +377,6 @@ export function createPeopleSystem(): PeopleSystem {
       stride: 0,
       manual: false,
       manualWalking: false,
-      shockArrival: getShockArrivalTime(Math.hypot(AREA_CENTERS[def.area].x, AREA_CENTERS[def.area].z)),
       eyeHeight: 1.68,
     };
     agents.push(agent);
@@ -349,9 +401,18 @@ export function createPeopleSystem(): PeopleSystem {
     uniforms.uFogWest.value.copy(fogWest);
     uniforms.uFogEast.value.copy(fogEast);
 
+    const ablateR = blast.detonated ? Math.max(blast.craterRadius, blast.earlyFireballRadius * 0.95) : 0;
+
     for (const a of agents) {
-      const shockDt = blast.t - a.shockArrival;
-      const bracing = smoothstep(0, 0.20, shockDt) * (1 - smoothstep(1.25, 3.2, shockDt));
+      const distGZ = Math.hypot(a.root.position.x, a.root.position.z);
+      const shockArrival = getShockArrivalTime(distGZ, blast.yieldKt);
+      const psi = getPeakOverpressurePsi(distGZ, blast.yieldKt);
+      const shockDt = blast.t - shockArrival;
+      const braceScale = clamp(psi / 1.8, 0.28, 1.0);
+      const bracing =
+        smoothstep(0, 0.20, shockDt) *
+        (1 - smoothstep(1.25, 3.2 + braceScale * 1.4, shockDt)) *
+        braceScale;
       const walkFactor = 1 - bracing * 0.94;
 
       if (!a.manual) {
@@ -359,13 +420,16 @@ export function createPeopleSystem(): PeopleSystem {
         const heading = samplePath(a, routePoint);
         a.root.position.set(
           routePoint.x,
-          getTerrainHeight(routePoint.x, routePoint.y) + AREA_CENTERS[a.def.area].pad,
+          getTerrainHeight(routePoint.x, routePoint.y, mapId) + AREA_CENTERS[a.def.area].pad,
           routePoint.y
         );
         const diff = Math.atan2(Math.sin(heading - a.yaw), Math.cos(heading - a.yaw));
         a.yaw += diff * Math.min(1, dt * 5.5);
+        a.root.visible = !(blast.detonated && distGZ < ablateR);
       } else {
-        a.root.position.y = getTerrainHeight(a.root.position.x, a.root.position.z) + AREA_CENTERS[a.def.area].pad;
+        a.root.position.y =
+          getTerrainHeight(a.root.position.x, a.root.position.z, mapId) + AREA_CENTERS[a.def.area].pad;
+        a.root.visible = false;
       }
       a.root.rotation.y = a.yaw;
 
@@ -389,7 +453,7 @@ export function createPeopleSystem(): PeopleSystem {
   };
 
   // Place residents at their assigned locations before the first engine frame or menu selection.
-  update(evaluateBlastState(-3), 0, 0, 0, uniforms.uFogWest.value, uniforms.uFogEast.value);
+  update(evaluateBlastState(-3, initialYieldKt), 0, 0, 0, uniforms.uFogWest.value, uniforms.uFogEast.value);
 
   const possess = (id: string): boolean => {
     const a = byId.get(id);
@@ -436,7 +500,7 @@ export function createPeopleSystem(): PeopleSystem {
     let best: string | null = null;
     let bestDistance = Infinity;
     for (const a of agents) {
-      if (a.manual) continue;
+      if (a.manual || !a.root.visible) continue;
       tempPoint.set(a.root.position.x, a.root.position.y + 1.05, a.root.position.z);
       const forwardDist = tempPoint.sub(raycaster.ray.origin).dot(raycaster.ray.direction);
       if (forwardDist < 0 || forwardDist > 250) continue;
@@ -450,5 +514,10 @@ export function createPeopleSystem(): PeopleSystem {
     return best;
   };
 
-  return { group, update, possess, release, moveControlled, getEye, getYaw, pick };
+  const dispose = () => {
+    for (const g of disposableGeos) g.dispose();
+    material.dispose();
+  };
+
+  return { group, update, possess, release, moveControlled, getEye, getYaw, pick, dispose };
 }

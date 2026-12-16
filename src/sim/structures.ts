@@ -2,9 +2,12 @@ import * as THREE from 'three';
 import {
   BURST_HEIGHT_M,
   BlastState,
+  MapId,
   SITES,
   TOWER_HEIGHT_M,
+  YIELD_KT,
   clamp,
+  getPeakOverpressurePsi,
   getShockArrivalTime,
   lerp,
   mulberry32,
@@ -35,6 +38,7 @@ const STRUCT_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uAblateRadius;
   uniform float uEnableAblation;
+  uniform float uScorchRadius;
   uniform vec3 uBurstOrigin;
   uniform float uFloodlightsOn;
   uniform float uDawnProgress;
@@ -65,10 +69,10 @@ const STRUCT_FRAG = /* glsl */ `
     vec3 N = normalize(vNormal);
     vec3 albedo = vColor;
 
-    // Slight thermal scorching on surviving piers & close structures
+    // Thermal scorching scaled by weapon yield
     float rGZ = length(vWorldPos.xz);
-    float scorch = (1.0 - smoothstep(140.0, 920.0, rGZ)) * uThermalDose * 0.42;
-    albedo = mix(albedo, albedo * vec3(0.32, 0.28, 0.25), scorch);
+    float scorch = (1.0 - smoothstep(uScorchRadius * 0.25, max(uScorchRadius * 1.15, 920.0), rGZ)) * uThermalDose * 0.52;
+    albedo = mix(albedo, albedo * vec3(0.28, 0.23, 0.20), scorch);
 
     // Pre-dawn hemisphere + eastern dawn sun
     vec3 skyAmb = mix(vec3(0.14, 0.20, 0.34), vec3(0.22, 0.29, 0.43), uDawnProgress);
@@ -197,6 +201,32 @@ function addObserver(
   }
 }
 
+// Helper: add a WWII 2.5-ton CCKW cargo truck
+function addCargoTruck(vb: VoxelBuilder, cx: number, y: number, cz: number, facing: 'N' | 'S' | 'E' | 'W' = 'N'): void {
+  const rot = facing === 'N' ? 0 : facing === 'S' ? Math.PI : facing === 'E' ? -Math.PI / 2 : Math.PI / 2;
+  const cos = Math.round(Math.cos(rot));
+  const sin = Math.round(Math.sin(rot));
+  const box = (lx: number, ly: number, lz: number, w: number, h: number, d: number, col: number) => {
+    const rx = lx * cos - lz * sin;
+    const rz = lx * sin + lz * cos;
+    const rw = cos !== 0 ? w : d;
+    const rd = cos !== 0 ? d : w;
+    vb.addCentered(cx + rx, y + ly, cz + rz, rw, h, rd, col, 0.04);
+  };
+  const od = 0x4c563f;
+  const odD = 0x3b4331;
+  for (const tz of [-2.2, 0.85, 2.15]) {
+    box(-1.05, 0, tz, 0.44, 0.94, 0.94, 0x1a1c1e);
+    box(1.05, 0, tz, 0.44, 0.94, 0.94, 0x1a1c1e);
+  }
+  box(0, 0.56, 0, 2.1, 0.68, 6.2, odD);
+  box(0, 1.24, -2.05, 1.9, 0.85, 1.7, od);
+  box(0, 1.24, -0.75, 2.0, 1.48, 1.25, od);
+  box(0, 1.98, -1.35, 1.65, 0.56, 0.16, 0x202b34);
+  box(0, 1.24, 1.45, 2.2, 0.76, 3.6, od);
+  box(0, 2.0, 1.45, 2.15, 1.18, 3.45, 0x6b674f);
+}
+
 interface DebrisPiece {
   origin: THREE.Vector3;
   vel: THREE.Vector3;
@@ -204,6 +234,9 @@ interface DebrisPiece {
   rotSpeed: number;
   scale: THREE.Vector3;
   color: THREE.Color;
+  siteDistM: number;
+  offsetS: number;
+  minPsi: number;
   spawnTime: number;
   groundY: number;
   drag: number;
@@ -212,11 +245,22 @@ interface DebrisPiece {
 
 interface PoleEntry {
   group: THREE.Group;
+  distM: number;
   arrivalS: number;
   dirX: number;
   dirZ: number;
-  snapStrength: number; // 1 = snaps flat, < 0.4 = sways
+  snapStrength: number;
   vaporized: boolean;
+}
+
+interface BridgeEntry {
+  group: THREE.Group;
+  superstructure: THREE.Object3D;
+  distM: number;
+  arrivalS: number;
+  outX: number;
+  outZ: number;
+  minPsi: number;
 }
 
 export interface StructuresSystem {
@@ -229,16 +273,23 @@ export interface StructuresSystem {
     fogWest: THREE.Color,
     fogEast: THREE.Color
   ) => void;
+  setYield: (yieldKt: number) => void;
+  dispose: () => void;
 }
 
-export function createStructuresSystem(): StructuresSystem {
+export function createStructuresSystem(
+  mapId: MapId = 'desert',
+  initialYieldKt = YIELD_KT
+): StructuresSystem {
   const group = new THREE.Group();
   group.name = 'TrinityStructures';
+  let activeYieldKt = initialYieldKt;
 
   const sharedUniforms = {
     uTime: { value: -3.0 },
     uAblateRadius: { value: 0.0 },
     uEnableAblation: { value: 0.0 },
+    uScorchRadius: { value: 740.0 },
     uBurstOrigin: { value: new THREE.Vector3(0, BURST_HEIGHT_M, 0) },
     uFloodlightsOn: { value: 1.0 },
     uDawnProgress: { value: 0.0 },
@@ -260,6 +311,7 @@ export function createStructuresSystem(): StructuresSystem {
   // Ablating variant for Ground Zero tower & inner fixtures that vaporize inside the fireball
   const ablateUniforms = {
     ...sharedUniforms,
+    uAblateRadius: { value: 0.0 },
     uEnableAblation: { value: 1.0 },
   };
   const ablateMat = new THREE.ShaderMaterial({
@@ -454,9 +506,11 @@ export function createStructuresSystem(): StructuresSystem {
     sizeMin: number,
     sizeMax: number,
     palette: number[],
-    arrivalS: number,
-    flatRatio = 0.45
+    siteDistM: number,
+    flatRatio = 0.45,
+    minPsi = 0.8
   ) => {
+    const baseArrival = getShockArrivalTime(siteDistM, activeYieldKt);
     for (let i = 0; i < count; i++) {
       const angJitter = (rand() - 0.5) * 1.15;
       const ca = Math.cos(angJitter);
@@ -468,6 +522,7 @@ export function createStructuresSystem(): StructuresSystem {
       const sy = sx * lerp(flatRatio, 1.0, rand());
       const sz = sx * lerp(0.55, 1.65, rand());
       const axis = new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).normalize();
+      const offsetS = rand() * 0.28;
       debrisList.push({
         origin: new THREE.Vector3(
           cx + (rand() - 0.5) * spread,
@@ -479,7 +534,10 @@ export function createStructuresSystem(): StructuresSystem {
         rotSpeed: lerp(2.5, 14.0, rand()),
         scale: new THREE.Vector3(sx, sy, sz),
         color: new THREE.Color(palette[Math.floor(rand() * palette.length)]),
-        spawnTime: arrivalS + rand() * 0.28,
+        siteDistM,
+        offsetS,
+        minPsi,
+        spawnTime: baseArrival + offsetS,
         groundY,
         drag: lerp(0.28, 0.72, rand()),
         maxLife: lerp(9.0, 24.0, rand()),
@@ -490,7 +548,7 @@ export function createStructuresSystem(): StructuresSystem {
   // =========================================================================
   // 1. GROUND ZERO — 100-FT (30.48 m) STEEL SHOT TOWER & "THE GADGET"
   // =========================================================================
-  const gzY = getTerrainHeight(0, 0);
+  const gzY = getTerrainHeight(0, 0, mapId);
   const gzGroup = new THREE.Group();
   gzGroup.position.set(0, gzY, 0);
   group.add(gzGroup);
@@ -764,17 +822,19 @@ export function createStructuresSystem(): StructuresSystem {
   const addPole = (x: number, z: number, yaw = 0) => {
     const r = Math.hypot(x, z);
     const pg = new THREE.Group();
-    pg.position.set(x, getTerrainHeight(x, z) - 0.1, z);
+    pg.position.set(x, getTerrainHeight(x, z, mapId) - 0.1, z);
     pg.rotation.y = yaw;
     const m = new THREE.Mesh(poleGeo, r < 240 ? ablateMat : structMat);
     pg.add(m);
     group.add(pg);
+    const pPsi = getPeakOverpressurePsi(r, activeYieldKt);
     poles.push({
       group: pg,
-      arrivalS: getShockArrivalTime(r),
+      distM: r,
+      arrivalS: getShockArrivalTime(r, activeYieldKt),
       dirX: x / Math.max(1, r),
       dirZ: z / Math.max(1, r),
-      snapStrength: clamp(1.0 - (r - 450) / 1450, 0.12, 1.0),
+      snapStrength: clamp(Math.log10(Math.max(0.2, pPsi / 1.4)) * 0.85, 0.1, 1.0),
       vaporized: r < 225,
     });
   };
@@ -790,7 +850,7 @@ export function createStructuresSystem(): StructuresSystem {
   // =========================================================================
   const jx = SITES.jumbo.x;
   const jz = SITES.jumbo.z;
-  const jy = getTerrainHeight(jx, jz) + 0.14;
+  const jy = getTerrainHeight(jx, jz, mapId) + 0.14;
   const jumboRoot = new THREE.Group();
   jumboRoot.position.set(jx, jy, jz);
   group.add(jumboRoot);
@@ -861,6 +921,8 @@ export function createStructuresSystem(): StructuresSystem {
     jBunkVB.addCentered(-13.0, 0, tz, 0.45, 0.92, 0.92, 0x1b1d1f, 0.02);
   }
   addWillysJeep(jBunkVB, 4.5, 0, -16.5, 'S');
+  addCargoTruck(jBunkVB, -14.0, 0, -4.0, 'E');
+  jBunkVB.addCylinder(8.0, 0, -9.0, 0.85, 1.1, 0.28, [0x7e674c, 0x26282b]);
   jumboRoot.add(new THREE.Mesh(jBunkVB.build(), structMat));
 
   // Small work lantern on Jumbo gantry (extinguished on blast)
@@ -874,7 +936,7 @@ export function createStructuresSystem(): StructuresSystem {
     jx, jy + 7.5, jz, jy, 260, jOutX, jOutZ,
     22, 68, 8, 32, 10.5, 0.45, 1.75,
     [0x6b5848, 0x504237, 0x444b52, 0x927c60, 0x5d646b],
-    SITES.jumbo.arrivalS, 0.25
+    SITES.jumbo.distanceM, 0.25, 3.5
   );
 
   // =========================================================================
@@ -882,7 +944,7 @@ export function createStructuresSystem(): StructuresSystem {
   // =========================================================================
   const sx = SITES.sheds.x;
   const sz = SITES.sheds.z;
-  const sy = getTerrainHeight(sx, sz) + 0.14;
+  const sy = getTerrainHeight(sx, sz, mapId) + 0.14;
   const shedsRoot = new THREE.Group();
   shedsRoot.position.set(sx, sy, sz);
   group.add(shedsRoot);
@@ -980,11 +1042,16 @@ export function createStructuresSystem(): StructuresSystem {
   const shedsTwoStory = new THREE.Mesh(sTwoStoryVB.build(), structMat);
   shedsRoot.add(shedsTwoStory);
 
-  // Second Quonset hut & cinderblock garage (stay lower/crushed)
+  // Second Quonset hut & cinderblock garage + brick test garage + extra 2.5t truck
   const sExtrasVB = new VoxelBuilder(410);
   addQuonsetHut(sExtrasVB, -18.5, 0, -15.5, 10.5, 3.1, false);
   addGableBuilding(sExtrasVB, -22.0, 0, 16.0, 8.8, 3.6, 6.8, [0x88847c, 0x7a766e, 0x949088], [0x545b62, 0x484e54], 0.62, { roofSteps: 4 });
+  addGableBuilding(sExtrasVB, 14.0, 0, 10.5, 9.6, 3.5, 6.4, [0x8c4e3c, 0x7b4232, 0x9b5a46], [0x4c5258, 0x40454b], 0.62, { roofSteps: 4, chimney: true });
   addWaterTower(sExtrasVB, 13.5, 0, 23.0, 7.5, 2.2, 3.4);
+  addCargoTruck(sExtrasVB, -18.0, 0, 4.0, 'N');
+  // 15 m steel telemetry mast
+  sExtrasVB.addCentered(18.0, 0, -6.0, 0.45, 15.0, 0.45, 0x6b737b, 0.03);
+  sExtrasVB.addCentered(18.0, 13.2, -6.0, 3.6, 0.18, 0.18, 0x8a939c, 0.02);
   shedsRoot.add(new THREE.Mesh(sExtrasVB.build(), structMat));
 
   // Tall wooden camera/observation tower (11 m, leans hard on impact!)
@@ -1013,19 +1080,19 @@ export function createStructuresSystem(): StructuresSystem {
     sx, sy + 2.6, sz, sy, 380, sOutX, sOutZ,
     18, 56, 5, 24, 11.5, 0.38, 1.6,
     [0xa88f6c, 0x967e5d, 0x5c646c, 0x924d3b, 0x6f6c53, 0x4f3d2b],
-    SITES.sheds.arrivalS, 0.22
+    SITES.sheds.distanceM, 0.22, 3.0
   );
   spawnDebrisCluster(
     sx - 11.5, sy + 2.0, sz + 6.5, sy, 120, sOutX, sOutZ,
     14, 42, 4, 18, 6.5, 0.4, 1.35,
     [0x626a72, 0x535a61, 0x7b838a],
-    SITES.sheds.arrivalS + 0.05, 0.2
+    SITES.sheds.distanceM, 0.2, 3.5
   );
   spawnDebrisCluster(
     sx - 6.5, sy + 4.0, sz + 18.0, sy, 180, sOutX, sOutZ,
     16, 48, 6, 22, 9.5, 0.42, 1.45,
     [0xb09878, 0x9d8667, 0x615044, 0x52443a],
-    SITES.sheds.arrivalS + 0.08, 0.22
+    SITES.sheds.distanceM, 0.22, 3.5
   );
 
   // =========================================================================
@@ -1033,7 +1100,7 @@ export function createStructuresSystem(): StructuresSystem {
   // =========================================================================
   const rx = SITES.ranch.x;
   const rz = SITES.ranch.z;
-  const ry = getTerrainHeight(rx, rz) + 0.14;
+  const ry = getTerrainHeight(rx, rz, mapId) + 0.14;
   const ranchRoot = new THREE.Group();
   ranchRoot.position.set(rx, ry, rz);
   group.add(ranchRoot);
@@ -1105,24 +1172,36 @@ export function createStructuresSystem(): StructuresSystem {
   });
   addGableBuilding(rHouseVB, 26.5, 0, -12.5, 9.5, 3.5, 6.4, [0x9e8769, 0x8b765b], [0x565c62, 0x484e54], 0.62, { roofSteps: 4 });
   addGableBuilding(rHouseVB, 2.0, 0, -21.0, 8.2, 3.2, 5.6, [0xb09675, 0x9d8464], [0x5c4c40, 0x4f4036], 0.6, { roofSteps: 4 });
-  // Second parked vehicle near carriage garage
+  // Windmill pump house & cattle shelter + haystacks
+  addGableBuilding(rHouseVB, -15.5, 0, 8.8, 3.6, 2.4, 3.4, [0x9b8265, 0x887054], [0x585f66], 0.48, { roofSteps: 3 });
+  addGableBuilding(rHouseVB, -10.5, 0, -19.5, 9.2, 3.0, 5.4, [0x8b7153, 0x7a6248], [0x5c4c40], 0.6, { roofSteps: 4 });
+  rHouseVB.addCentered(-18.5, 0, -20.0, 3.2, 2.1, 2.4, 0xb89c5e, 0.06);
+  rHouseVB.addCentered(-22.2, 0, -19.6, 2.8, 1.8, 2.2, 0xab8f52, 0.06);
+  // Second & third parked vehicles
   addWillysJeep(rHouseVB, 19.0, 0, -11.0, 'W');
-
-  // Parked staff Willys Jeep
   addWillysJeep(rHouseVB, 7.5, 0, 12.0, 'N');
+  addCargoTruck(rHouseVB, 11.5, 0, 15.0, 'W');
 
-  // 3 stepped microvoxel cottonwood trees
+  // Map-appropriate ranch trees (pines in river valley, cottonwoods in desert)
   const treeCoords: Array<[number, number, number]> = [
     [-11.5, 11.0, 1.0],
     [12.5, 9.5, 1.15],
     [20.5, 2.0, 0.9],
   ];
   for (const [tx, tz, sc] of treeCoords) {
-    rHouseVB.addCentered(tx, 0, tz, 0.72 * sc, 4.4 * sc, 0.72 * sc, 0x564638, 0.05);
-    rHouseVB.addSphere(tx, 5.6 * sc, tz, 2.7 * sc, 0.72, [0x4c5d3a, 0x596b44, 0x3e4d30, 0x64754d], 0.06);
-    rHouseVB.addSphere(tx + 1.2 * sc, 4.8 * sc, tz - 0.8 * sc, 1.8 * sc, 0.68, [0x4c5d3a, 0x596b44, 0x3e4d30], 0.06);
+    if (mapId === 'river_valley') {
+      rHouseVB.addCentered(tx, 0, tz, 0.6 * sc, 5.0 * sc, 0.6 * sc, 0x4b3828, 0.05);
+      for (let tier = 0; tier < 4; tier++) {
+        rHouseVB.addCylinder(tx, (2.6 + tier * 1.75) * sc, tz, (2.5 - tier * 0.45) * sc, 1.3 * sc, 0.62, [0x243b24, 0x2b462b], false);
+      }
+    } else {
+      rHouseVB.addCentered(tx, 0, tz, 0.72 * sc, 4.4 * sc, 0.72 * sc, 0x564638, 0.05);
+      rHouseVB.addSphere(tx, 5.6 * sc, tz, 2.7 * sc, 0.72, [0x4c5d3a, 0x596b44, 0x3e4d30, 0x64754d], 0.06);
+      rHouseVB.addSphere(tx + 1.2 * sc, 4.8 * sc, tz - 0.8 * sc, 1.8 * sc, 0.68, [0x4c5d3a, 0x596b44, 0x3e4d30], 0.06);
+    }
   }
-  ranchRoot.add(new THREE.Mesh(rHouseVB.build(), structMat));
+  const ranchStructures = new THREE.Mesh(rHouseVB.build(), structMat);
+  ranchRoot.add(ranchStructures);
 
   // Spinning windmill turbine wheel
   const wheelVB = new VoxelBuilder(502);
@@ -1131,7 +1210,6 @@ export function createStructuresSystem(): StructuresSystem {
     const a = (b / 8) * Math.PI * 2;
     wheelVB.addVoxelLine(0, 0, 0, Math.cos(a) * 2.1, Math.sin(a) * 2.1, 0, 0.24, 0x9aa4ac, 0.78);
   }
-  // Tail vane
   wheelVB.addCentered(0, -0.1, 1.8, 0.14, 1.25, 2.6, 0x8b4a3a, 0.03);
   const windmillWheel = new THREE.Group();
   windmillWheel.position.set(wx, 11.6, wz);
@@ -1146,14 +1224,13 @@ export function createStructuresSystem(): StructuresSystem {
   ranchLitWindowW.position.set(-7.12, 2.4, 2.0);
   ranchRoot.add(ranchLitWindowW);
 
-  // Shattered window glass shards & loose bricks at t = 7.98 s
   const rOutX = rx / SITES.ranch.distanceM;
   const rOutZ = rz / SITES.ranch.distanceM;
   spawnDebrisCluster(
     rx, ry + 2.4, rz, ry, 160, rOutX, rOutZ,
     6, 22, 2, 10, 12.0, 0.22, 0.58,
     [0xc5dce6, 0x9bb7c4, 0x8e4c3a, 0xb69a78],
-    SITES.ranch.arrivalS, 0.15
+    SITES.ranch.distanceM, 0.15, 0.65
   );
 
   // =========================================================================
@@ -1161,7 +1238,7 @@ export function createStructuresSystem(): StructuresSystem {
   // =========================================================================
   const bx = SITES.s10000.x;
   const bz = SITES.s10000.z;
-  const by = getTerrainHeight(bx, bz) + 0.14;
+  const by = getTerrainHeight(bx, bz, mapId) + 0.14;
   const s10Root = new THREE.Group();
   s10Root.position.set(bx, by, bz);
   group.add(s10Root);
@@ -1239,25 +1316,32 @@ export function createStructuresSystem(): StructuresSystem {
   addWaterTower(s10VB, -41, 0, 14, 10.5, 2.9, 4.5);
   // Motor Pool Quonset garage + parked WWII truck
   addQuonsetHut(s10VB, 35, 0, 10, 12.5, 3.6, false);
-  // Guard checkpost & weather/radio shack near bunker entrance
+  // Guard checkpost & weather/radio shack near bunker entrance + infirmary & trucks
   addGableBuilding(s10VB, 21, 0, -10.5, 5.2, 2.9, 4.4, barracksWall, tarRoof, 0.55, {
     roofSteps: 4, parent: s10Root, winMat: warmWindowMat,
   });
+  addGableBuilding(s10VB, 0, 0, 56, 20.0, 3.8, 7.2, barracksWall, tarRoof, 0.72, {
+    roofSteps: 5, chimney: true, porchSide: 'N', parent: s10Root, winMat: warmWindowMat,
+  });
+  addGableBuilding(s10VB, -24, 0, -4.0, 6.2, 3.0, 5.0, barracksWall, tarRoof, 0.56, {
+    roofSteps: 4, parent: s10Root, winMat: warmWindowMat,
+  });
+  addCargoTruck(s10VB, -22, 0, -16, 'N');
+  addCargoTruck(s10VB, 24, 0, -15, 'N');
 
   s10Root.add(new THREE.Mesh(s10VB.build(), structMat));
 
   // Articulated observer silhouettes (Oppenheimer in porkpie hat + 5 colleagues holding welder's glass)
   const obsVB = new VoxelBuilder(602);
-  addObserver(obsVB, 0.0, 0, -13.0, 0x7c7462, true); // J. Robert Oppenheimer
-  addObserver(obsVB, -1.6, 0, -12.4, 0x525a44, false); // Gen. Farrell (OD uniform)
-  addObserver(obsVB, 1.7, 0, -12.6, 0x6f6858, false); // Kenneth Bainbridge
-  addObserver(obsVB, -3.8, 0, -11.6, 0x5e5c52, false); // George Kistiakowsky
-  addObserver(obsVB, 3.9, 0, -11.8, 0x4b533e, false); // Observer
-  addObserver(obsVB, 5.5, 0, -10.8, 0x6c6556, false); // Observer
+  addObserver(obsVB, 0.0, 0, -13.0, 0x7c7462, true);
+  addObserver(obsVB, -1.6, 0, -12.4, 0x525a44, false);
+  addObserver(obsVB, 1.7, 0, -12.6, 0x6f6858, false);
+  addObserver(obsVB, -3.8, 0, -11.6, 0x5e5c52, false);
+  addObserver(obsVB, 3.9, 0, -11.8, 0x4b533e, false);
+  addObserver(obsVB, 5.5, 0, -10.8, 0x6c6556, false);
   const s10Observers = new THREE.Mesh(obsVB.build(), structMat);
   s10Root.add(s10Observers);
 
-  // Glowing warm amber control-console slit, doorway, Jeep headlights & mast beacon
   const slitGlow = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.55, 0.22), warmWindowMat);
   slitGlow.position.set(0, 2.55, -6.42);
   s10Root.add(slitGlow);
@@ -1278,12 +1362,11 @@ export function createStructuresSystem(): StructuresSystem {
   s10Beacon.position.set(mx, 16.4, mz);
   s10Root.add(s10Beacon);
 
-  // Small dust/paper-flutter puff (loose sand grains) at S-10000 when shock arrives at 25.18 s
   spawnDebrisCluster(
     bx, by + 1.2, bz - 10, by, 70, 0, 1,
     3, 11, 1, 5, 14.0, 0.18, 0.42,
     [0xb4a387, 0xd8d2c4, 0x8e7863],
-    SITES.s10000.arrivalS, 0.12
+    SITES.s10000.distanceM, 0.12, 0.22
   );
 
   // =========================================================================
@@ -1291,7 +1374,7 @@ export function createStructuresSystem(): StructuresSystem {
   // =========================================================================
   const remoteBeacons: THREE.Mesh[] = [];
   for (const site of [SITES.w10000, SITES.n10000]) {
-    const ry2 = getTerrainHeight(site.x, site.z);
+    const ry2 = getTerrainHeight(site.x, site.z, mapId);
     const rvb = new VoxelBuilder(700 + Math.abs(site.x));
     rvb.addCentered(0, 0, 0, 18, 3.6, 12, 0x806c59, 0.05);
     rvb.addCentered(0, 3.6, 0, 12, 0.8, 8, 0x868178, 0.04);
@@ -1306,24 +1389,23 @@ export function createStructuresSystem(): StructuresSystem {
     remoteBeacons.push(b);
   }
 
-  // ---- Mid-Range Desert Relay Camp (x=-120, z=4600), East-1600 & North-800 Outposts ----
+  // ---- Mid-Range Relay Camp (x=-120, z=4600), East-1600 & North-800 Outposts ----
   const fieldOutposts: Array<{ x: number; z: number; seed: number; hasBarracks?: boolean }> = [
     { x: -120, z: 4600, seed: 801, hasBarracks: true },
     { x: 1580, z: -320, seed: 802 },
     { x: 0, z: -800, seed: 803 },
   ];
   for (const op of fieldOutposts) {
-    const oy = getTerrainHeight(op.x, op.z);
+    const oy = getTerrainHeight(op.x, op.z, mapId);
     const opGroup = new THREE.Group();
     opGroup.position.set(op.x, oy, op.z);
     group.add(opGroup);
     const ovb = new VoxelBuilder(op.seed);
-    // Concrete blockhouse
     ovb.addVoxelWall(-5.5, 0, -4.0, 11.0, 3.1, 8.0, 0.72, [0x827e76, 0x747068, 0x8f8a82]);
     ovb.addCentered(0, 3.1, 0, 12.2, 0.65, 9.2, 0x847260, 0.05);
-    // Radio/beacon mast
     ovb.addCentered(-9.5, 0, 0, 0.45, 13.5, 0.45, 0x6b737b, 0.03);
     ovb.addCentered(-9.5, 11.6, 0, 4.2, 0.2, 0.2, 0x8a939c, 0.02);
+    addWillysJeep(ovb, 6.0, 0, -10.0, 'N');
     if (op.hasBarracks) {
       addGableBuilding(ovb, 18, 0, 4, 15.0, 3.6, 6.4, [0xa28c70, 0x907b60], [0x4c5157, 0x41454b], 0.72, {
         roofSteps: 5, chimney: true, parent: opGroup, winMat: warmWindowMat,
@@ -1333,6 +1415,7 @@ export function createStructuresSystem(): StructuresSystem {
       });
       addWaterTower(ovb, -18, 0, 12, 8.5, 2.3, 3.8);
       addQuonsetHut(ovb, -22, 0, -10, 10.5, 3.1, true);
+      addCargoTruck(ovb, -8, 0, -14, 'W');
     } else {
       addGableBuilding(ovb, 12, 0, 1.5, 8.4, 3.0, 5.4, [0x9c866a, 0x89745a], [0x52575e, 0x464b51], 0.62, {
         roofSteps: 4, parent: opGroup, winMat: warmWindowMat,
@@ -1343,6 +1426,159 @@ export function createStructuresSystem(): StructuresSystem {
     b.position.set(-9.5, 14.0, 0);
     opGroup.add(b);
     remoteBeacons.push(b);
+  }
+
+  // =========================================================================
+  // 7B. TIMBERLINE RIVER VALLEY BRIDGES & RIVERSIDE SAWMILL / WATCHTOWER
+  // =========================================================================
+  const bridges: BridgeEntry[] = [];
+  let sawmillTop: THREE.Mesh | null = null;
+  let waterWheel: THREE.Group | null = null;
+  const sawmillDistM = Math.hypot(-325, 155);
+  let sawmillArrival = getShockArrivalTime(sawmillDistM, activeYieldKt);
+  let sawmillPsi = getPeakOverpressurePsi(sawmillDistM, activeYieldKt);
+
+  if (mapId === 'river_valley') {
+    const addBridge = (
+      cx: number,
+      cz: number,
+      yaw: number,
+      spanLen: number,
+      width: number,
+      steelTruss: boolean,
+      seedBase: number,
+      minPsi: number
+    ) => {
+      const bRoot = new THREE.Group();
+      bRoot.position.set(cx, 0, cz);
+      bRoot.rotation.y = yaw;
+      group.add(bRoot);
+
+      const halfL = spanLen * 0.5;
+      const halfW = width * 0.5;
+
+      // Stone bank abutments & concrete river piers
+      const abutVB = new VoxelBuilder(seedBase);
+      const stone = [0x6e6a62, 0x5f5c55, 0x7a766d];
+      abutVB.addVoxelWall(-halfL - 3.5, -5.0, -halfW - 0.8, 5.5, 5.4, width + 1.6, 0.9, stone);
+      abutVB.addVoxelWall(halfL - 2.0, -5.0, -halfW - 0.8, 5.5, 5.4, width + 1.6, 0.9, stone);
+      abutVB.addVoxelWall(-halfL * 0.36 - 1.2, -5.8, -halfW, 2.4, 5.8, width, 0.85, stone);
+      abutVB.addVoxelWall(halfL * 0.36 - 1.2, -5.8, -halfW, 2.4, 5.8, width, 0.85, stone);
+      bRoot.add(new THREE.Mesh(abutVB.build(), structMat));
+
+      // Breakable deck + truss/timber superstructure
+      const deckVB = new VoxelBuilder(seedBase + 1);
+      deckVB.addCentered(0, 0.15, 0, spanLen + 2.0, 0.55, width, 0x5b4634, 0.04);
+      if (steelTruss) {
+        const trussH = 4.6;
+        const trussCol = 0x454d56;
+        const bays = 6;
+        const bayW = spanLen / bays;
+        for (const sz of [-halfW + 0.35, halfW - 0.35]) {
+          deckVB.addCentered(0, trussH + 0.7, sz, spanLen, 0.42, 0.42, trussCol, 0.03);
+          for (let i = 0; i <= bays; i++) {
+            const x0 = -halfL + i * bayW;
+            deckVB.addCentered(x0, 0.7, sz, 0.42, trussH, 0.42, trussCol, 0.03);
+            if (i < bays) {
+              const x1 = x0 + bayW;
+              if (i % 2 === 0) {
+                deckVB.addVoxelLine(x0, 0.7, sz, x1, trussH + 0.7, sz, 0.32, 0x555e68);
+              } else {
+                deckVB.addVoxelLine(x0, trussH + 0.7, sz, x1, 0.7, sz, 0.32, 0x555e68);
+              }
+            }
+          }
+        }
+        // Overhead cross struts
+        for (let i = 1; i < bays; i++) {
+          const x0 = -halfL + i * bayW;
+          deckVB.addCentered(x0, trussH + 0.75, 0, 0.36, 0.36, width - 0.4, trussCol, 0.02);
+        }
+      } else {
+        // Timber side guardrails
+        for (const sz of [-halfW + 0.3, halfW - 0.3]) {
+          deckVB.addCentered(0, 1.25, sz, spanLen, 0.24, 0.24, 0x6a533e, 0.03);
+          for (let px = -halfL + 1.5; px <= halfL - 1.5; px += 4.5) {
+            deckVB.addCentered(px, 0.45, sz, 0.28, 1.0, 0.28, 0x584432, 0.03);
+          }
+        }
+      }
+      const superMesh = new THREE.Mesh(deckVB.build(), structMat);
+      bRoot.add(superMesh);
+
+      const bDist = Math.hypot(cx, cz);
+      bridges.push({
+        group: bRoot,
+        superstructure: superMesh,
+        distM: bDist,
+        arrivalS: getShockArrivalTime(bDist, activeYieldKt),
+        outX: cx / Math.max(1, bDist),
+        outZ: cz / Math.max(1, bDist),
+        minPsi,
+      });
+    };
+
+    // Bridge #1: West Road over Main River
+    addBridge(-260, 0, 0, 68, 9.6, true, 900, 12.0);
+    // Bridge #2: Town Road over East Pine Creek
+    addBridge(440, -440, Math.PI * 0.25, 52, 9.6, true, 910, 7.5);
+    // Bridge #3: North Road over East Pine Creek
+    addBridge(0, -286, Math.PI * 0.5, 44, 8.2, false, 920, 10.0);
+
+    // Riverside Sawmill & Ranger Watchtower at (-325, 155)
+    const smX = -325;
+    const smZ = 155;
+    const smY = getTerrainHeight(smX, smZ, mapId) + 0.14;
+    const smRoot = new THREE.Group();
+    smRoot.position.set(smX, smY, smZ);
+    group.add(smRoot);
+
+    const smVB = new VoxelBuilder(930);
+    addGableBuilding(smVB, -4, 0, -2, 14.5, 4.4, 9.0, [0x7e6549, 0x6d563e, 0x8b7153], [0x4c5158, 0x3f444a], 0.68, {
+      roofSteps: 5, chimney: true, porchSide: 'S', parent: smRoot, winMat: warmWindowMat,
+    });
+    // Log stacks & lumber piles
+    for (let li = 0; li < 4; li++) {
+      smVB.addCylinder(-16.0, 0.55, -5.0 + li * 1.4, 0.55, 8.5, 0.45, [0x58422f, 0x4b3827], false);
+    }
+    smVB.addCentered(-15.5, 0, 6.5, 5.2, 1.6, 3.2, 0x9b7e58, 0.05);
+    addCargoTruck(smVB, 12.0, 0, 8.5, 'S');
+    addWillysJeep(smVB, 12.0, 0, -7.5, 'N');
+    // Ranger Fire Lookout Tower frame (13.5 m)
+    const rtx = 18.0;
+    const rtz = -16.0;
+    for (const [cx, cz] of corners) {
+      smVB.addVoxelLine(rtx + cx * 2.2, 0, rtz + cz * 2.2, rtx + cx * 1.2, 10.5, rtz + cz * 1.2, 0.28, 0x5c4632, 0.8);
+    }
+    for (const ty of [3.4, 6.8, 10.2]) {
+      const h = lerp(2.2, 1.2, ty / 10.5);
+      for (let c = 0; c < 4; c++) {
+        const [ax, az] = corners[c];
+        const [bx, bz] = corners[(c + 1) % 4];
+        smVB.addVoxelLine(rtx + ax * h, ty, rtz + az * h, rtx + bx * h, ty, rtz + bz * h, 0.2, 0x6b533c);
+      }
+    }
+    smRoot.add(new THREE.Mesh(smVB.build(), structMat));
+
+    const lookoutVB = new VoxelBuilder(935);
+    lookoutVB.addCentered(0, 0, 0, 3.8, 0.35, 3.8, 0x6b553f, 0.04);
+    lookoutVB.addCentered(0, 0.35, 0, 3.0, 2.5, 3.0, 0x8f7758, 0.04);
+    lookoutVB.addCentered(0, 2.85, 0, 4.1, 0.38, 4.1, 0x4f555c, 0.04);
+    sawmillTop = new THREE.Mesh(lookoutVB.build(), structMat);
+    sawmillTop.position.set(rtx, 10.5, rtz);
+    smRoot.add(sawmillTop);
+
+    // Mill waterwheel on bank side (+X)
+    const wwVB = new VoxelBuilder(938);
+    wwVB.addCylinder(0, 0, 0, 2.4, 0.9, 0.4, [0x5d4732, 0x4d3a28], true, 0.5);
+    for (let p = 0; p < 8; p++) {
+      const a = (p / 8) * Math.PI * 2;
+      wwVB.addVoxelLine(0, 0, 0, Math.cos(a) * 2.5, Math.sin(a) * 2.5, 0, 0.24, 0x6b533c);
+    }
+    waterWheel = new THREE.Group();
+    waterWheel.position.set(5.2, 1.4, -2.0);
+    waterWheel.add(new THREE.Mesh(wwVB.build(), structMat));
+    smRoot.add(waterWheel);
   }
 
   // =========================================================================
@@ -1362,6 +1598,43 @@ export function createStructuresSystem(): StructuresSystem {
   if (debrisMesh.instanceColor) debrisMesh.instanceColor.needsUpdate = true;
   group.add(debrisMesh);
 
+  let arrivalJ = getShockArrivalTime(SITES.jumbo.distanceM, activeYieldKt);
+  let psiJ = getPeakOverpressurePsi(SITES.jumbo.distanceM, activeYieldKt);
+  let arrivalS = getShockArrivalTime(SITES.sheds.distanceM, activeYieldKt);
+  let psiS = getPeakOverpressurePsi(SITES.sheds.distanceM, activeYieldKt);
+  let arrivalR = getShockArrivalTime(SITES.ranch.distanceM, activeYieldKt);
+  let psiR = getPeakOverpressurePsi(SITES.ranch.distanceM, activeYieldKt);
+  let arrival10 = getShockArrivalTime(SITES.s10000.distanceM, activeYieldKt);
+  let psi10 = getPeakOverpressurePsi(SITES.s10000.distanceM, activeYieldKt);
+
+  const setYield = (yieldKt: number) => {
+    activeYieldKt = yieldKt;
+    arrivalJ = getShockArrivalTime(SITES.jumbo.distanceM, activeYieldKt);
+    psiJ = getPeakOverpressurePsi(SITES.jumbo.distanceM, activeYieldKt);
+    arrivalS = getShockArrivalTime(SITES.sheds.distanceM, activeYieldKt);
+    psiS = getPeakOverpressurePsi(SITES.sheds.distanceM, activeYieldKt);
+    arrivalR = getShockArrivalTime(SITES.ranch.distanceM, activeYieldKt);
+    psiR = getPeakOverpressurePsi(SITES.ranch.distanceM, activeYieldKt);
+    arrival10 = getShockArrivalTime(SITES.s10000.distanceM, activeYieldKt);
+    psi10 = getPeakOverpressurePsi(SITES.s10000.distanceM, activeYieldKt);
+    sawmillArrival = getShockArrivalTime(sawmillDistM, activeYieldKt);
+    sawmillPsi = getPeakOverpressurePsi(sawmillDistM, activeYieldKt);
+
+    for (let i = 0; i < poles.length; i++) {
+      const p = poles[i];
+      p.arrivalS = getShockArrivalTime(p.distM, activeYieldKt);
+      const pPsi = getPeakOverpressurePsi(p.distM, activeYieldKt);
+      p.snapStrength = clamp(Math.log10(Math.max(0.2, pPsi / 1.4)) * 0.85, 0.1, 1.0);
+    }
+    for (let i = 0; i < bridges.length; i++) {
+      bridges[i].arrivalS = getShockArrivalTime(bridges[i].distM, activeYieldKt);
+    }
+    for (let i = 0; i < debrisList.length; i++) {
+      const d = debrisList[i];
+      d.spawnTime = getShockArrivalTime(d.siteDistM, activeYieldKt) + d.offsetS;
+    }
+  };
+
   // Scratch objects for update loop (zero allocations per frame)
   const _pos = new THREE.Vector3();
   const _quat = new THREE.Quaternion();
@@ -1378,13 +1651,22 @@ export function createStructuresSystem(): StructuresSystem {
     fogWest: THREE.Color,
     fogEast: THREE.Color
   ) => {
+    if (Math.abs(blast.yieldKt - activeYieldKt) > 1e-4) {
+      setYield(blast.yieldKt);
+    }
+
     const t = blast.t;
+    const ablateR = blast.detonated ? blast.fireballRadius * 1.04 : 0;
+    const earlyAblateR = blast.detonated && blast.yieldKt > 30 ? blast.earlyFireballRadius * 1.02 : 0;
 
     // Update shared shader uniforms
     sharedUniforms.uTime.value = t;
     sharedUniforms.uFloodlightsOn.value = blast.detonated ? Math.max(0, 1 - t * 400) : 1.0;
     sharedUniforms.uDawnProgress.value = dawnProgress;
     sharedUniforms.uThermalDose.value = blast.thermalDose;
+    sharedUniforms.uScorchRadius.value = blast.scorchRadius;
+    sharedUniforms.uEnableAblation.value = earlyAblateR > 2.0 ? 1.0 : 0.0;
+    sharedUniforms.uAblateRadius.value = earlyAblateR;
     sharedUniforms.uFireballPos.value.set(0, Math.max(120, blast.capCenterY * 0.9), 0);
     sharedUniforms.uFireballColor.value.setRGB(blast.flashRGB[0], blast.flashRGB[1], blast.flashRGB[2]);
     sharedUniforms.uFlashIntensity.value = blast.flashIntensity;
@@ -1392,10 +1674,9 @@ export function createStructuresSystem(): StructuresSystem {
     sharedUniforms.uFogHorizonWest.value.copy(fogWest);
     sharedUniforms.uFogHorizonEast.value.copy(fogEast);
 
-    // Ablation radius sweeps strictly outward from the Gadget core inside the cab
-    const ablateR = blast.detonated ? blast.fireballRadius * 1.04 : 0;
     ablateUniforms.uAblateRadius.value = ablateR;
-    towerMesh.visible = ablateR < 210;
+    towerMesh.visible = ablateR < Math.max(210, blast.craterRadius * 1.25);
+    piersMesh.visible = !blast.detonated || blast.yieldKt < 1000 || ablateR < 260;
 
     // Shot tower floodlights, cab lamp & blinking red aviation beacon
     const towerAlive = !blast.detonated || ablateR < 3.0;
@@ -1414,7 +1695,7 @@ export function createStructuresSystem(): StructuresSystem {
     // ---- Telegraph poles individual snapping ----
     for (let i = 0; i < poles.length; i++) {
       const p = poles[i];
-      if (p.vaporized && ablateR > 210) {
+      if ((p.vaporized && ablateR > 210) || (earlyAblateR > p.distM)) {
         p.group.visible = false;
         continue;
       }
@@ -1424,23 +1705,23 @@ export function createStructuresSystem(): StructuresSystem {
         p.group.quaternion.identity();
         continue;
       }
-      // Rotation axis perpendicular to outward blast vector
       _axis.set(-p.dirZ, 0, p.dirX).normalize();
       if (p.snapStrength > 0.45) {
         const fall = smoothstep(0, 0.85, dt) * (Math.PI * 0.47 * p.snapStrength);
         const bounce = Math.exp(-dt * 4.5) * Math.sin(dt * 14.0) * 0.08 * smoothstep(0.55, 0.9, dt);
         p.group.quaternion.setFromAxisAngle(_axis, fall - bounce);
       } else {
-        // Elastic whip & recovery
         const sway = Math.exp(-dt * 2.2) * Math.sin(dt * 7.5) * 0.34 * p.snapStrength;
         p.group.quaternion.setFromAxisAngle(_axis, sway);
       }
     }
 
-    // ---- JUMBO (732 m, t_s = 1.00 s) ----
-    const dtJ = t - SITES.jumbo.arrivalS;
+    // ---- JUMBO (732 m) ----
+    const dtJ = t - arrivalJ;
+    const jumboEngulfed = earlyAblateR > SITES.jumbo.distanceM;
+    jumboRoot.visible = !jumboEngulfed;
     _axis.set(-jOutZ, 0, jOutX).normalize();
-    if (dtJ <= 0) {
+    if (dtJ <= 0 || psiJ < 1.2) {
       jumboVessel.quaternion.identity();
       jumboGantry.position.set(0, 0, 0);
       jumboGantry.quaternion.identity();
@@ -1449,18 +1730,25 @@ export function createStructuresSystem(): StructuresSystem {
       jumboShack.quaternion.identity();
       jumboShack.scale.set(1, 1, 1);
       jumboLantern.visible = true;
+    } else if (psiJ < 4.0) {
+      const sway = Math.exp(-dtJ * 2.5) * Math.sin(dtJ * 10.0) * 0.14;
+      jumboGantry.quaternion.setFromAxisAngle(_axis, sway);
+      jumboGantry.position.set(0, 0, 0);
+      jumboGantry.scale.set(1, 1, 1);
+      jumboShack.position.set(0, 0, 0);
+      jumboShack.quaternion.identity();
+      jumboShack.scale.set(1, 1, 1);
+      jumboVessel.quaternion.identity();
+      jumboLantern.visible = false;
     } else {
-      // Jumbo cylinder survives upright with just a dramatic subtle tremor & 2° lean!
       const lean = smoothstep(0, 0.5, dtJ) * 0.036 + Math.exp(-dtJ * 5.0) * Math.sin(dtJ * 24) * 0.02;
       jumboVessel.quaternion.setFromAxisAngle(_axis, lean);
 
-      // Gantry steel tower rips loose, flies/topples flat outward and crumples!
       const f = smoothstep(0, 1.35, dtJ);
       jumboGantry.position.set(jOutX * f * 18.5, Math.sin(f * Math.PI) * 3.8 - f * 2.4, jOutZ * f * 18.5);
       jumboGantry.quaternion.setFromAxisAngle(_axis, f * Math.PI * 0.49);
       jumboGantry.scale.set(1 + f * 0.14, 1 - f * 0.38, 1 + f * 0.14);
 
-      // Tool shack collapses & scatters
       const fs = smoothstep(0, 0.55, dtJ);
       jumboShack.position.set(jOutX * fs * 11.0, -fs * 1.1, jOutZ * fs * 11.0);
       jumboShack.quaternion.setFromAxisAngle(_axis, fs * 1.35);
@@ -1468,10 +1756,12 @@ export function createStructuresSystem(): StructuresSystem {
       jumboLantern.visible = false;
     }
 
-    // ---- TEST SHEDS (1,200 m, t_s = 2.20 s) ----
-    const dtS = t - SITES.sheds.arrivalS;
+    // ---- TEST SHEDS (1,200 m) ----
+    const dtS = t - arrivalS;
+    const shedsEngulfed = earlyAblateR > SITES.sheds.distanceM;
+    shedsRoot.visible = !shedsEngulfed;
     _axis.set(-sOutZ, 0, sOutX).normalize();
-    if (dtS <= 0) {
+    if (dtS <= 0 || psiS < 2.2) {
       shedsWalls.position.set(0, 0, 0);
       shedsWalls.quaternion.identity();
       shedsWalls.scale.set(1, 1, 1);
@@ -1493,13 +1783,14 @@ export function createStructuresSystem(): StructuresSystem {
       shedsObsTower.position.set(0, 0, 0);
       shedsObsTower.quaternion.identity();
     } else {
+      const sBoost = clamp(Math.sqrt(psiS / 5.5), 0.75, 2.5);
       const fw = smoothstep(0, 0.68, dtS);
-      shedsWalls.position.set(sOutX * fw * 9.5, -fw * 1.4, sOutZ * fw * 9.5);
+      shedsWalls.position.set(sOutX * fw * 9.5 * sBoost, -fw * 1.4, sOutZ * fw * 9.5 * sBoost);
       shedsWalls.quaternion.setFromAxisAngle(_axis, fw * 1.25);
       shedsWalls.scale.set(1 + fw * 0.35, Math.max(0.12, 1 - fw * 0.86), 1 + fw * 0.35);
 
       const fr = smoothstep(0, 1.9, dtS);
-      shedsRoof.position.set(sOutX * fr * 29.0, Math.sin(fr * Math.PI) * 11.5 - fr * 3.8, sOutZ * fr * 29.0);
+      shedsRoof.position.set(sOutX * fr * 29.0 * sBoost, Math.sin(fr * Math.PI) * 11.5 - fr * 3.8, sOutZ * fr * 29.0 * sBoost);
       shedsRoof.quaternion.setFromAxisAngle(_axis, fr * 2.45);
 
       const fq = smoothstep(0, 0.9, dtS);
@@ -1512,15 +1803,15 @@ export function createStructuresSystem(): StructuresSystem {
       shedsBrickWall.quaternion.setFromAxisAngle(_axis, fb * Math.PI * 0.48);
 
       const ft = smoothstep(0, 1.25, dtS);
-      shedsTruck.position.set(1.5 + sOutX * ft * 8.5, Math.sin(ft * Math.PI) * 0.9 + ft * 0.5, -10.5 + sOutZ * ft * 8.5);
+      shedsTruck.position.set(1.5 + sOutX * ft * 8.5 * sBoost, Math.sin(ft * Math.PI) * 0.9 + ft * 0.5, -10.5 + sOutZ * ft * 8.5 * sBoost);
       shedsTruck.rotation.set(ft * 0.2, 0.65 + ft * 0.45, ft * 1.05);
 
       const fc = smoothstep(0, 2.6, dtS);
-      shedsCanopy.position.set(1.5 + sOutX * fc * 42.0, Math.sin(fc * Math.PI) * 13.0 - fc * 1.8, -10.5 + sOutZ * fc * 42.0);
+      shedsCanopy.position.set(1.5 + sOutX * fc * 42.0 * sBoost, Math.sin(fc * Math.PI) * 13.0 - fc * 1.8, -10.5 + sOutZ * fc * 42.0 * sBoost);
       shedsCanopy.rotation.set(fc * 4.2, 0.65 + fc * 3.1, fc * 5.0);
 
       const f2 = smoothstep(0.05, 0.95, dtS);
-      shedsTwoStory.position.set(sOutX * f2 * 7.2, -f2 * 0.85, sOutZ * f2 * 7.2);
+      shedsTwoStory.position.set(sOutX * f2 * 7.2 * sBoost, -f2 * 0.85, sOutZ * f2 * 7.2 * sBoost);
       shedsTwoStory.quaternion.setFromAxisAngle(_axis, f2 * 0.36);
       shedsTwoStory.scale.set(1 + f2 * 0.18, Math.max(0.28, 1 - f2 * 0.72), 1 + f2 * 0.18);
 
@@ -1529,28 +1820,73 @@ export function createStructuresSystem(): StructuresSystem {
       shedsObsTower.quaternion.setFromAxisAngle(_axis, fo * 0.28 + Math.exp(-dtS * 3.5) * Math.sin(dtS * 12) * 0.08);
     }
 
-    // ---- McDONALD RANCH (3,218 m, t_s = 7.98 s) ----
-    const dtR = t - SITES.ranch.arrivalS;
+    // ---- McDONALD RANCH (3,218 m) ----
+    const dtR = t - arrivalR;
+    const ranchEngulfed = earlyAblateR > SITES.ranch.distanceM;
+    ranchRoot.visible = !ranchEngulfed;
     const baseSpin = wallTime * 1.25 + (t > 0 ? t * 0.6 : 0);
-    const blastSpin = dtR > 0 ? (1 - Math.exp(-dtR * 0.8)) * 18.0 : 0;
+    const blastSpin = dtR > 0 ? (1 - Math.exp(-dtR * 0.8)) * clamp(psiR * 12.0, 2.0, 28.0) : 0;
     windmillWheel.rotation.z = -(baseSpin + blastSpin);
-    windmillWheel.rotation.x = dtR > 0 ? smoothstep(0, 0.5, dtR) * 0.22 + Math.exp(-dtR * 2.5) * Math.sin(dtR * 12) * 0.12 : 0;
-    ranchLitWindow.visible = dtR < 0.05;
-    ranchLitWindowW.visible = dtR < 0.05;
+    windmillWheel.rotation.x = dtR > 0 && psiR > 0.5 ? smoothstep(0, 0.5, dtR) * 0.22 + Math.exp(-dtR * 2.5) * Math.sin(dtR * 12) * 0.12 : 0;
+    ranchLitWindow.visible = dtR < 0.05 || psiR < 0.4;
+    ranchLitWindowW.visible = dtR < 0.05 || psiR < 0.4;
+    if (dtR > 0 && psiR >= 4.5) {
+      const fr = smoothstep(0, 1.1, dtR);
+      _axis.set(-rOutZ, 0, rOutX).normalize();
+      ranchStructures.scale.set(1 + fr * 0.15, Math.max(0.35, 1 - fr * 0.62), 1 + fr * 0.15);
+      ranchStructures.quaternion.setFromAxisAngle(_axis, fr * 0.22);
+    } else {
+      ranchStructures.scale.set(1, 1, 1);
+      ranchStructures.quaternion.identity();
+    }
 
-    // ---- SOUTH-10000 (9,144 m, t_s = 25.18 s) ----
-    const dt10 = t - SITES.s10000.arrivalS;
-    if (dt10 > 0) {
+    // ---- SOUTH-10000 (9,144 m) ----
+    const dt10 = t - arrival10;
+    if (dt10 > 0 && psi10 > 0.12) {
+      const duckAmp = clamp(psi10 * 0.85, 0.12, 0.42);
       const duck = Math.exp(-dt10 * 1.6) * smoothstep(0, 0.12, dt10);
-      s10Observers.scale.set(1, 1 - duck * 0.22, 1);
+      s10Observers.scale.set(1, 1 - duck * duckAmp, 1);
       s10Observers.position.set(0, 0, duck * 0.45);
     } else {
       s10Observers.scale.set(1, 1, 1);
       s10Observers.position.set(0, 0, 0);
     }
 
+    // ---- VALLEY BRIDGES & RIVERSIDE SAWMILL ----
+    for (let i = 0; i < bridges.length; i++) {
+      const br = bridges[i];
+      if (earlyAblateR > br.distM) {
+        br.group.visible = false;
+        continue;
+      }
+      br.group.visible = true;
+      const bPsi = getPeakOverpressurePsi(br.distM, activeYieldKt);
+      const dtB = t - br.arrivalS;
+      if (dtB <= 0 || bPsi < br.minPsi) {
+        br.superstructure.position.set(0, 0, 0);
+        br.superstructure.quaternion.identity();
+        br.superstructure.scale.set(1, 1, 1);
+      } else {
+        const f = smoothstep(0, 1.35, dtB);
+        _axis.set(-br.outZ, 0, br.outX).normalize();
+        br.superstructure.position.set(br.outX * f * 8.5, Math.sin(f * Math.PI) * 2.5 - f * 2.2, br.outZ * f * 8.5);
+        br.superstructure.quaternion.setFromAxisAngle(_axis, f * 0.65);
+        br.superstructure.scale.set(1, Math.max(0.45, 1 - f * 0.5), 1);
+      }
+    }
+    if (waterWheel && sawmillTop) {
+      const dtM = t - sawmillArrival;
+      waterWheel.rotation.z = -(wallTime * 0.9 + (dtM > 0 ? smoothstep(0, 2.0, dtM) * 3.0 : 0));
+      if (dtM > 0 && sawmillPsi >= 4.0) {
+        const f = smoothstep(0, 1.0, dtM);
+        _axis.set(-155 / sawmillDistM, 0, -325 / sawmillDistM).normalize();
+        sawmillTop.quaternion.setFromAxisAngle(_axis, f * Math.PI * 0.45);
+      } else {
+        sawmillTop.quaternion.identity();
+      }
+    }
+
     // ---- Deterministic Tumbling Debris Pool ----
-    // Tint debris brightness cohesively with dawn + live flash
     const flashBoost = clamp(blast.flashIntensity * 1.6, 0, 2.2);
     _litTint.setRGB(
       lerp(0.38, 0.56, dawnProgress) + blast.flashRGB[0] * flashBoost * 0.72,
@@ -1563,12 +1899,12 @@ export function createStructuresSystem(): StructuresSystem {
     for (let i = 0; i < debrisList.length; i++) {
       const d = debrisList[i];
       const age = t - d.spawnTime;
-      if (age <= 0 || age > d.maxLife) {
+      const sitePsi = getPeakOverpressurePsi(d.siteDistM, activeYieldKt);
+      if (age <= 0 || age > d.maxLife || sitePsi < d.minPsi || earlyAblateR > d.siteDistM) {
         debrisMesh.setMatrixAt(i, zeroMat);
         continue;
       }
       anyActive = true;
-      // Exponential air drag horizontal displacement: (1 - e^(-k*t)) / k
       const horizFactor = (1 - Math.exp(-d.drag * age)) / d.drag;
       const px = d.origin.x + d.vel.x * horizFactor;
       const pz = d.origin.z + d.vel.z * horizFactor;
@@ -1595,5 +1931,22 @@ export function createStructuresSystem(): StructuresSystem {
     }
   };
 
-  return { group, guyWireAnchors, update };
+  const dispose = () => {
+    group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+        obj.geometry.dispose();
+      }
+    });
+    structMat.dispose();
+    ablateMat.dispose();
+    coneMat.dispose();
+    beaconRedMat.dispose();
+    beaconAmberMat.dispose();
+    floodHeadMat.dispose();
+    warmWindowMat.dispose();
+    cabGlowMat.dispose();
+    debrisMat.dispose();
+  };
+
+  return { group, guyWireAnchors, update, setYield, dispose };
 }

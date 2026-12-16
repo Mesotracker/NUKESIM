@@ -10,6 +10,53 @@ export const SOUND_SPEED_M_S = 343.5; // ~19°C humid pre-dawn air
 export const TIME_MIN = -10.0;
 export const TIME_MAX = 180.0;
 
+export type MapId = 'desert' | 'river_valley';
+
+export interface MapOption {
+  id: MapId;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+}
+
+export const MAP_OPTIONS: MapOption[] = [
+  {
+    id: 'desert',
+    label: 'Jornada Desert',
+    shortLabel: 'DESERT',
+    subtitle: '1945 Alamogordo Basin',
+  },
+  {
+    id: 'river_valley',
+    label: 'Timberline River Valley',
+    shortLabel: 'VALLEY',
+    subtitle: 'Forested Rivers & Bridges',
+  },
+];
+
+export type NukeYieldId = 'davy' | 'little_boy' | 'trinity' | 'ivy_king' | 'castle_bravo' | 'tsar_bomba';
+
+export interface NukeYieldConfig {
+  id: NukeYieldId;
+  name: string;
+  shortLabel: string;
+  yieldKt: number;
+  yieldDisplay: string;
+}
+
+export const NUKE_YIELDS: NukeYieldConfig[] = [
+  { id: 'davy', name: 'DAVY CROCKETT', shortLabel: '20t', yieldKt: 0.02, yieldDisplay: '20 TONS' },
+  { id: 'little_boy', name: 'LITTLE BOY', shortLabel: '15kt', yieldKt: 15.0, yieldDisplay: '15.0 KT' },
+  { id: 'trinity', name: 'TRINITY', shortLabel: '21kt', yieldKt: 21.0, yieldDisplay: '21.0 KT' },
+  { id: 'ivy_king', name: 'IVY KING', shortLabel: '500kt', yieldKt: 500.0, yieldDisplay: '500 KT' },
+  { id: 'castle_bravo', name: 'CASTLE BRAVO', shortLabel: '15Mt', yieldKt: 15000.0, yieldDisplay: '15.0 MT' },
+  { id: 'tsar_bomba', name: 'TSAR BOMBA', shortLabel: '50Mt', yieldKt: 50000.0, yieldDisplay: '50.0 MT' },
+];
+
+export function getYieldConfig(id: NukeYieldId): NukeYieldConfig {
+  return NUKE_YIELDS.find((y) => y.id === id) ?? NUKE_YIELDS[2];
+}
+
 // Deterministic PRNG (Mulberry32)
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -84,12 +131,7 @@ export interface SiteCoord {
   heightOffsetM: number;
 }
 
-/**
- * Exact monotonic shockwave radius R_s(t) in meters for 21.0 kt Trinity near-surface burst.
- * Matches G.I. Taylor / Brixner Fastax photography at 0.1 ms – 25 ms and smoothly
- * converges to local acoustic speed (343.5 m/s) with ~509 m supersonic lead.
- */
-export function getShockRadius(t: number): number {
+function getShockRadius21Kt(t: number): number {
   if (t <= 0) return 0;
   const sedov = 544.0 * Math.pow(t, 0.4);
   const decay = Math.pow(1.0 + Math.pow(t / 0.85, 0.9), 0.4444444);
@@ -97,25 +139,38 @@ export function getShockRadius(t: number): number {
 }
 
 /**
+ * Exact monotonic shockwave radius R_s(t) in meters using Hopkinson-Cranz cube-root scaling
+ * anchored to the 21.0 kt Trinity near-surface burst.
+ */
+export function getShockRadius(t: number, yieldKt = YIELD_KT): number {
+  if (t <= 0) return 0;
+  const s = Math.cbrt(Math.max(0.001, yieldKt) / YIELD_KT);
+  return s * getShockRadius21Kt(t / s);
+}
+
+/**
  * Shock front radial velocity dR/dt in m/s (finite difference for strict consistency).
  */
-export function getShockVelocity(t: number): number {
+export function getShockVelocity(t: number, yieldKt = YIELD_KT): number {
   if (t <= 0) return 0;
   const dt = Math.max(1e-6, t * 0.002);
-  return (getShockRadius(t + dt) - getShockRadius(Math.max(0, t - dt))) / (t - dt < 0 ? t + dt : 2 * dt);
+  return (
+    (getShockRadius(t + dt, yieldKt) - getShockRadius(Math.max(0, t - dt), yieldKt)) /
+    (t - dt < 0 ? t + dt : 2 * dt)
+  );
 }
 
 /**
  * Exact shock arrival time t_s (seconds) at horizontal distance d (meters) via binary search.
  */
-export function getShockArrivalTime(distanceM: number): number {
+export function getShockArrivalTime(distanceM: number, yieldKt = YIELD_KT): number {
   if (distanceM <= 0) return 0;
   let lo = 0;
   let hi = Math.max(0.01, distanceM / SOUND_SPEED_M_S + 2.0);
-  while (getShockRadius(hi) < distanceM) hi *= 1.5;
+  while (getShockRadius(hi, yieldKt) < distanceM) hi *= 1.5;
   for (let i = 0; i < 42; i++) {
     const mid = 0.5 * (lo + hi);
-    if (getShockRadius(mid) < distanceM) lo = mid;
+    if (getShockRadius(mid, yieldKt) < distanceM) lo = mid;
     else hi = mid;
   }
   return 0.5 * (lo + hi);
@@ -123,11 +178,11 @@ export function getShockArrivalTime(distanceM: number): number {
 
 /**
  * Kinney-Graham peak incident side-on overpressure (psi) at distance d (meters),
- * adjusted for ~1.6x near-surface Mach-stem reflection and 1,500 m New Mexico elevation.
+ * adjusted for ~1.6x near-surface Mach-stem reflection and 1,500 m elevation.
  */
-export function getPeakOverpressurePsi(distanceM: number): number {
+export function getPeakOverpressurePsi(distanceM: number, yieldKt = YIELD_KT): number {
   const r = Math.max(12, distanceM);
-  const wKg = EFFECTIVE_SURFACE_YIELD_KT * 1e6;
+  const wKg = Math.max(0.001, yieldKt) * 1.6 * 1e6;
   const z = r / Math.cbrt(wKg); // scaled distance m / kg^(1/3)
   const num = 808 * (1 + (z / 4.5) * (z / 4.5));
   const d1 = Math.sqrt(1 + (z / 0.048) * (z / 0.048));
@@ -164,12 +219,14 @@ export function temperatureToRGB(kelvin: number): [number, number, number] {
 
 export interface BlastState {
   t: number;
+  yieldKt: number;
   detonated: boolean;
   phaseLabel: string;
   phaseCode: string;
 
   // Fireball & Mushroom Cloud Geometry (meters)
   fireballRadius: number;
+  earlyFireballRadius: number;
   fireballCenterY: number;
   fireballTopY: number;
   capRadius: number;
@@ -210,16 +267,20 @@ export interface BlastState {
 
   // Ground Effects
   craterProgress: number; // 0..1
+  craterRadius: number; // meters
+  scorchRadius: number; // meters
   trinititeHeat: number; // 0..1 (1 = molten orange-white, 0 = cooled jade green)
   thermalDose: number; // 0..1 cumulative radiant scorch
 }
 
 const ZERO_STATE: BlastState = {
   t: 0,
+  yieldKt: YIELD_KT,
   detonated: false,
   phaseLabel: 'PRE-DETONATION',
   phaseCode: 'ARMED',
   fireballRadius: 0,
+  earlyFireballRadius: 0,
   fireballCenterY: BURST_HEIGHT_M,
   fireballTopY: BURST_HEIGHT_M,
   capRadius: 0,
@@ -254,163 +315,179 @@ const ZERO_STATE: BlastState = {
   baseSurgeHeight: 0,
   baseSurgeAlpha: 0,
   craterProgress: 0,
+  craterRadius: 172,
+  scorchRadius: 740,
   trinititeHeat: 0,
   thermalDose: 0,
-  };
+};
 
-export function evaluateBlastState(tRaw: number): BlastState {
+export function evaluateBlastState(tRaw: number, yieldKt = YIELD_KT): BlastState {
   const t = clamp(tRaw, TIME_MIN, TIME_MAX);
+  const w = Math.max(0.001, yieldKt);
+  const blastScale = Math.cbrt(w / YIELD_KT);
+  const fireballScale = Math.pow(w / YIELD_KT, 0.39);
+  const thermalTimeScale = clamp(Math.pow(w / YIELD_KT, 0.42), 0.14, 7.5);
+  const cloudScale = clamp(Math.pow(w / YIELD_KT, 0.24), 0.22, 4.4);
+  const craterRadius = clamp(172 * blastScale, 24, 2600);
+  const scorchRadius = clamp(740 * Math.pow(w / YIELD_KT, 0.38), 110, 18000);
+
   if (t <= 0) {
     return {
       ...ZERO_STATE,
       t,
+      yieldKt: w,
+      craterRadius,
+      scorchRadius,
       phaseLabel: t > -10 ? 'TERMINAL COUNTDOWN' : 'PRE-DETONATION',
       phaseCode: t >= -3 ? 'ARMED' : 'STANDBY',
     };
   }
 
   // Shockwave kinematics
-  const shockRadius = getShockRadius(t);
-  const shockVelocity = getShockVelocity(t);
+  const shockRadius = getShockRadius(t, w);
+  const shockVelocity = getShockVelocity(t, w);
   const shockMach = shockVelocity / SOUND_SPEED_M_S;
 
-  // Fireball early luminous radius: Sedov-Taylor up to ~0.025 s, then slows to ~225 m by 0.9 s
-  const rHydro = 532.0 * Math.pow(t, 0.4);
-  const rLuminous = 228.0 * (1.0 - Math.exp(-Math.pow(t / 0.055, 0.52)));
-  const hydroBlend = smoothstep(0.012, 0.09, t);
-  const earlyFireballR = lerp(rHydro, Math.max(115, rLuminous), hydroBlend);
+  // Fireball early luminous radius: Sedov-Taylor up to breakaway, then saturates at ~228 * fireballScale m
+  const tEff = t / thermalTimeScale;
+  const rHydro = 532.0 * Math.pow(t / blastScale, 0.4) * blastScale;
+  const rLuminousMax = 228.0 * fireballScale;
+  const rLuminous = rLuminousMax * (1.0 - Math.exp(-Math.pow(tEff / 0.055, 0.52)));
+  const hydroBlend = smoothstep(0.012 * thermalTimeScale, 0.09 * thermalTimeScale, t);
+  const earlyFireballR = lerp(rHydro, Math.max(rLuminousMax * 0.5, rLuminous), hydroBlend);
 
-  // Double-flash apparent temperature (K) for 21 kt Trinity burst
-  // 1st pulse peak > 50,000 K (< 1 ms) -> 1st thermal minimum ~2,250 K at 16 ms ->
-  // 2nd thermal maximum ~7,600 K at 0.16 s -> radiative cooling
-  const firstPulseK = 54000 / Math.pow(1 + t / 0.00036, 0.86);
-  const minDip = Math.exp(-Math.pow((Math.log(t) - Math.log(0.016)) / 0.72, 2));
-  const minFloorK = 2180 * smoothstep(0.0005, 0.004, t) * (1 - smoothstep(0.04, 0.22, t));
+  // Double-flash apparent temperature (K), time-scaled to yield
+  const firstPulseK = 54000 / Math.pow(1 + tEff / 0.00036, 0.86);
+  const minDip = Math.exp(-Math.pow((Math.log(Math.max(1e-6, tEff)) - Math.log(0.016)) / 0.72, 2));
+  const minFloorK = 2180 * smoothstep(0.0005, 0.004, tEff) * (1 - smoothstep(0.04, 0.22, tEff));
   const secondMaxK =
     7650 *
-    smoothstep(0.016, 0.15, t) *
-    (1 / Math.pow(1 + Math.max(0, t - 0.15) / 1.05, 0.66));
-  const lateCoolK = 2250 / Math.pow(1 + t / 5.5, 0.58) * smoothstep(0.3, 1.5, t);
+    smoothstep(0.016, 0.15, tEff) *
+    (1 / Math.pow(1 + Math.max(0, tEff - 0.15) / 1.05, 0.66));
+  const lateCoolK = (2250 / Math.pow(1 + tEff / 5.5, 0.58)) * smoothstep(0.3, 1.5, tEff);
   const rawTemp = Math.max(firstPulseK * (1 - 0.42 * minDip), minFloorK, secondMaxK, lateCoolK);
   const temperatureK = clamp(rawTemp, 320, 60000);
 
-  // Brixner mottled honeycomb opacity (peaks right around 10 ms – 32 ms breakaway)
+  // Brixner mottled honeycomb opacity (peaks right around thermal minimum)
   const blisterMottle =
-    smoothstep(0.002, 0.012, t) * (1.0 - smoothstep(0.028, 0.16, t));
+    smoothstep(0.002, 0.012, tEff) * (1.0 - smoothstep(0.028, 0.16, tEff));
 
   // Luminous intensity (double-flash signature for scene lighting & bloom)
-  const pulse1 = Math.exp(-t / 0.009) * 1.48;
-  const minBridge = 0.34 * smoothstep(0.002, 0.010, t) * (1 - smoothstep(0.06, 0.24, t));
+  const yieldGlowBoost = clamp(Math.pow(w / YIELD_KT, 0.12), 0.65, 1.55);
+  const pulse1 = Math.exp(-tEff / 0.009) * 1.48;
+  const minBridge = 0.34 * smoothstep(0.002, 0.010, tEff) * (1 - smoothstep(0.06, 0.24, tEff));
   const pulse2 =
     1.22 *
-    smoothstep(0.015, 0.14, t) *
-    Math.pow(1 + Math.max(0, t - 0.16) / 1.15, -0.82);
-  const glowTail = 0.30 * smoothstep(0.4, 2.0, t) * Math.exp(-t / 15.0);
-  const luminosity = pulse1 + minBridge + pulse2 + glowTail;
-  const flashIntensity = clamp(luminosity, 0, 1.85);
+    smoothstep(0.015, 0.14, tEff) *
+    Math.pow(1 + Math.max(0, tEff - 0.16) / 1.15, -0.82);
+  const glowTail = 0.30 * smoothstep(0.4, 2.0, tEff) * Math.exp(-tEff / 15.0);
+  const luminosity = (pulse1 + minBridge + pulse2 + glowTail) * yieldGlowBoost;
+  const flashIntensity = clamp(luminosity, 0, 2.15);
 
   const coreHeat =
-    t < 0.012
+    tEff < 0.012
       ? 1.0
       : clamp(
           (1.0 - 0.58 * blisterMottle) *
-            Math.pow(1 + Math.max(0, t - 0.08) / 2.6, -0.78),
+            Math.pow(1 + Math.max(0, tEff - 0.08) / 2.6, -0.78),
           0,
           1
         );
 
-  // Signature Trinity ionized-air violet-purple sheen (strongest ~1.5 s to 26 s)
+  // Signature ionized-air violet-purple sheen
   const violetGlow =
-    smoothstep(0.5, 2.8, t) * (1.0 - smoothstep(14.0, 42.0, t)) * 0.78;
+    smoothstep(0.5, 2.8, tEff) * (1.0 - smoothstep(14.0, 42.0, tEff)) * 0.78;
 
-  // Buoyant ascent & mushroom cloud growth (accurate to 1945 Trinity measurements)
-  // Top: 0.3 km @ 1s, 1.3 km @ 10s, 3.4 km @ 30s, 5.9 km @ 60s, 9.0 km @ 120s, 10.9 km @ 180s
-  const tRise = Math.max(0, t - 0.18);
+  // Buoyant ascent & mushroom cloud growth scaled to yield
+  const tRiseStart = 0.18 * Math.min(2.5, thermalTimeScale);
+  const tRise = Math.max(0, t - tRiseStart);
+  const riseTau = 78.0 * clamp(Math.pow(w / YIELD_KT, 0.12), 0.55, 1.45);
   const buoyantLift =
-    12900 * (1.0 - Math.exp(-Math.pow(tRise / 78.0, 0.90)));
+    12900 * cloudScale * (1.0 - Math.exp(-Math.pow(tRise / riseTau, 0.90)));
   const capRadiusGrowth =
-    2650 * (1.0 - Math.exp(-Math.pow(Math.max(0, t - 0.7) / 64.0, 0.88)));
+    2650 * cloudScale * (1.0 - Math.exp(-Math.pow(Math.max(0, t - 0.7 * Math.min(2.0, thermalTimeScale)) / (64.0 * clamp(Math.pow(w / YIELD_KT, 0.1), 0.6, 1.35)), 0.88)));
 
   const capRadius = Math.max(earlyFireballR, earlyFireballR * 0.88 + capRadiusGrowth);
-  const torusMorph = smoothstep(0.85, 5.8, t);
+  const torusMorph = smoothstep(0.85 * Math.min(2.2, thermalTimeScale), 5.8 * Math.min(2.2, thermalTimeScale), t);
   const anvilFactor = smoothstep(52.0, 145.0, t);
 
-  // Vertical cap thickness flattens gently as it transitions into torus and tropopause anvil
   const aspectY = lerp(0.92, 0.52, torusMorph) * lerp(1.0, 0.62, anvilFactor);
   const capHeight = capRadius * aspectY;
 
-  // Before ~0.6 s the fireball sits pinned near burst height / ground; then lifts smoothly
   const fireballCenterY =
     BURST_HEIGHT_M * (1.0 - smoothstep(0.0006, 0.004, t) * 0.55) +
-    smoothstep(0.05, 0.8, t) * 58.0 +
+    smoothstep(0.05, 0.8, t) * 58.0 * clamp(fireballScale, 0.4, 3.2) +
     buoyantLift * 0.82;
   const capCenterY = Math.max(capHeight * 0.35, fireballCenterY);
   const fireballTopY = Math.max(BURST_HEIGHT_M + earlyFireballR, capCenterY + capHeight);
   const fireballRadius = capRadius;
 
   // Rising dirt stem
-  const stemFactor = smoothstep(0.45, 2.8, t);
+  const stemFactor = smoothstep(0.45 * Math.min(2.0, thermalTimeScale), 2.8 * Math.min(2.0, thermalTimeScale), t);
   const stemTopY = Math.max(0, capCenterY - capHeight * 0.28);
-  const stemRadiusWaist = lerp(55, 385, 1 - Math.exp(-t / 34.0)) * stemFactor;
+  const stemRadiusWaist = lerp(55, 385, 1 - Math.exp(-t / 34.0)) * cloudScale * stemFactor;
   const stemRadiusBase = stemRadiusWaist * lerp(1.65, 2.35, smoothstep(2.0, 40.0, t));
 
-  // Accumulated toroidal vortex angle (smoothly active, slows at late maturity)
   const vortexAngle = 1.65 * Math.log(1 + t * 0.85) + 0.022 * t;
   const stemRise = 0.75 * Math.log(1 + t * 1.1) + 0.048 * t;
 
-  // Guy-wire "rope tricks" (0.00015 s – 0.028 s)
+  // Guy-wire "rope tricks"
   const ropeTrickFactor =
     smoothstep(0.00008, 0.0005, t) * (1.0 - smoothstep(0.018, 0.036, t));
   const ropeTrickLength = earlyFireballR * 1.38 + 14.0 * smoothstep(0.0002, 0.006, t);
 
   // Shockwave visual visibility after breakaway
-  const shockBreakaway = smoothstep(0.016, 0.085, t);
+  const shockBreakaway = smoothstep(0.016 * thermalTimeScale, 0.085 * thermalTimeScale, t);
+  const shockFadeDist = 2600 * clamp(blastScale, 0.25, 14.0);
   const shockAlpha =
-    shockBreakaway * (1.0 / Math.pow(1 + shockRadius / 2600, 1.15)) * (1 - smoothstep(28, 52, t));
+    shockBreakaway *
+    (1.0 / Math.pow(1 + shockRadius / shockFadeDist, 1.12)) *
+    (1 - smoothstep(28 * clamp(blastScale, 0.5, 4.5), 52 * clamp(blastScale, 0.5, 4.5), t));
 
-  // Wilson condensation cloud (damp post-thunderstorm Jornada air, ~0.12 s – 2.9 s)
+  // Wilson condensation cloud
   const wilsonAlpha =
-    smoothstep(0.11, 0.34, t) * (1.0 - smoothstep(1.15, 3.1, t)) * 0.82;
-  const wilsonRadius = lerp(245, 1180, smoothstep(0.08, 3.0, t));
+    smoothstep(0.11 * Math.min(2.2, thermalTimeScale), 0.34 * Math.min(2.2, thermalTimeScale), t) *
+    (1.0 - smoothstep(1.15 * Math.min(3.0, thermalTimeScale), 3.1 * Math.min(3.0, thermalTimeScale), t)) *
+    0.82;
+  const wilsonRadius = lerp(245 * fireballScale, 1180 * Math.max(0.35, cloudScale), smoothstep(0.08, 3.0 * Math.min(2.5, thermalTimeScale), t));
 
-  // Condensation skirt collars hugging the stem (3 s – 130 s)
+  // Condensation skirt collars hugging the stem
   const collarFactor =
     smoothstep(3.2, 11.0, t) * (1.0 - smoothstep(85.0, 165.0, t));
 
   // Ground base surge & dust skirt
   const baseSurgeRadius = lerp(
     shockRadius * 0.92,
-    2400 * (1 - Math.exp(-t / 42.0)) + 280,
+    2400 * cloudScale * (1 - Math.exp(-t / 42.0)) + 280 * fireballScale,
     smoothstep(0.8, 7.5, t)
   );
-  const baseSurgeHeight = lerp(42, 460, 1 - Math.exp(-t / 28.0));
+  const baseSurgeHeight = lerp(42 * clamp(fireballScale, 0.35, 3.5), 460 * cloudScale, 1 - Math.exp(-t / 28.0));
   const baseSurgeAlpha = smoothstep(0.012, 0.25, t) * (1 - smoothstep(110, 180, t) * 0.45);
 
   // Crater excavation & Trinitite cooling
-  const craterProgress = smoothstep(0.0008, 0.08, t);
+  const craterProgress = smoothstep(0.0008, 0.08 * Math.min(2.5, thermalTimeScale), t);
   const trinititeHeat =
-    smoothstep(0.0008, 0.015, t) * Math.exp(-Math.max(0, t - 0.5) / 28.0);
-  const thermalDose = smoothstep(0.001, 0.65, t);
+    smoothstep(0.0008, 0.015, t) * Math.exp(-Math.max(0, t - 0.5) / (28.0 * clamp(thermalTimeScale, 0.5, 2.5)));
+  const thermalDose = smoothstep(0.001, 0.65 * Math.min(2.5, thermalTimeScale), t);
 
-  // Flash color: during thermal minimum slightly deeper amber-gold, early flash crisp blue-white
-  const flashRGB = temperatureToRGB(t < 0.005 ? Math.max(16000, temperatureK) : temperatureK);
+  const flashRGB = temperatureToRGB(tEff < 0.005 ? Math.max(16000, temperatureK) : temperatureK);
 
   // Phase classification
   let phaseLabel = 'STABILIZING ANVIL';
   let phaseCode = 'ANVIL';
-  if (t < 0.0008) {
+  if (tEff < 0.0008) {
     phaseLabel = 'RADIATIVE FIREBALL';
     phaseCode = 'PLASMA';
-  } else if (t < 0.011) {
+  } else if (tEff < 0.011) {
     phaseLabel = 'HYDRODYNAMIC · 1ST PULSE';
     phaseCode = 'SEDOV';
-  } else if (t < 0.032) {
+  } else if (tEff < 0.032) {
     phaseLabel = 'THERMAL MIN · BREAKAWAY';
     phaseCode = 'MINIMA';
-  } else if (t < 0.35) {
+  } else if (tEff < 0.35) {
     phaseLabel = 'SECOND THERMAL MAXIMUM';
     phaseCode = '2ND MAX';
-  } else if (t < 2.6) {
+  } else if (t < 2.6 * Math.min(2.2, thermalTimeScale)) {
     phaseLabel = 'MACH STEM · WILSON CLOUD';
     phaseCode = 'SHOCK';
   } else if (t < 26.0) {
@@ -423,10 +500,12 @@ export function evaluateBlastState(tRaw: number): BlastState {
 
   return {
     t,
+    yieldKt: w,
     detonated: true,
     phaseLabel,
     phaseCode,
     fireballRadius,
+    earlyFireballRadius: earlyFireballR,
     fireballCenterY,
     fireballTopY,
     capRadius,
@@ -461,6 +540,8 @@ export function evaluateBlastState(tRaw: number): BlastState {
     baseSurgeHeight,
     baseSurgeAlpha,
     craterProgress,
+    craterRadius,
+    scorchRadius,
     trinititeHeat,
     thermalDose,
   };

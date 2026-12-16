@@ -9,6 +9,9 @@ import { DetonationSystem, createDetonationSystem } from './detonation';
 import { EnvironmentSystem, createEnvironmentSystem } from './environment';
 import {
   LANDMARK_LIST,
+  MAP_OPTIONS,
+  MapId,
+  NukeYieldId,
   SITES,
   TIME_MAX,
   TIME_MIN,
@@ -19,6 +22,7 @@ import {
   getAutoTimeScale,
   getPeakOverpressurePsi,
   getShockArrivalTime,
+  getYieldConfig,
   lerp,
   smoothstep,
 } from './physics';
@@ -156,6 +160,13 @@ export interface HudSnapshot {
   possessedSite: string | null;
   hoveredPerson: HoveredPerson | null;
 
+  mapId: MapId;
+  mapLabel: string;
+  yieldId: NukeYieldId;
+  yieldKt: number;
+  yieldName: string;
+  yieldDisplay: string;
+
   muted: boolean;
   pins: ProjectedPin[];
 }
@@ -186,6 +197,8 @@ export class TrinityEngine {
   private audio: TrinityAudio;
 
   private presets: Record<VantageId, CameraPreset>;
+  private activeMapId: MapId = 'desert';
+  private activeYieldId: NukeYieldId = 'trinity';
   private activeVantage: VantageId = 'auto';
   private autoTrackEngaged = true;
   private userHasInteracted = false;
@@ -283,7 +296,7 @@ export class TrinityEngine {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0a1120);
 
-    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 56000);
+    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 260000);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -292,7 +305,7 @@ export class TrinityEngine {
     this.controls.zoomSpeed = 1.05;
     this.controls.panSpeed = 0.85;
     this.controls.minDistance = 6;
-    this.controls.maxDistance = 19500;
+    this.controls.maxDistance = 120000;
     this.controls.maxPolarAngle = Math.PI * 0.88;
 
     this.controls.addEventListener('start', () => {
@@ -305,22 +318,27 @@ export class TrinityEngine {
     });
 
     // Build all 3D world subsystems
-    this.environment = createEnvironmentSystem();
+    const initialYieldKt = getYieldConfig(this.activeYieldId).yieldKt;
+    this.environment = createEnvironmentSystem(this.activeMapId);
     this.scene.add(this.environment.group);
 
-    this.terrain = createTerrainSystem();
+    this.terrain = createTerrainSystem(this.activeMapId);
     this.scene.add(this.terrain.group);
 
-    this.structures = createStructuresSystem();
+    this.structures = createStructuresSystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.structures.group);
 
-    this.town = createTownSystem();
+    this.town = createTownSystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.town.group);
 
-    this.people = createPeopleSystem();
+    this.people = createPeopleSystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.people.group);
 
-    this.detonation = createDetonationSystem(this.structures.guyWireAnchors);
+    this.detonation = createDetonationSystem(
+      this.structures.guyWireAnchors,
+      this.activeMapId,
+      initialYieldKt
+    );
     this.scene.add(this.detonation.group);
 
     this.audio = new TrinityAudio();
@@ -364,15 +382,28 @@ export class TrinityEngine {
     this.filmPass = new ShaderPass(TRINITY_FILM_SHADER);
     this.composer.addPass(this.filmPass);
 
-    // Precompute ground-aligned historical camera presets
-    const gzY = getTerrainHeight(0, 0);
-    const jY = getTerrainHeight(SITES.jumbo.x, SITES.jumbo.z);
-    const sY = getTerrainHeight(SITES.sheds.x, SITES.sheds.z);
-    const rY = getTerrainHeight(SITES.ranch.x, SITES.ranch.z);
-    const bY = getTerrainHeight(SITES.s10000.x, SITES.s10000.z);
-    const wY = getTerrainHeight(SITES.town.x, SITES.town.z);
+    this.presets = this.buildPresets();
 
-    this.presets = {
+    // Apply opening hero shot immediately
+    this.applyPreset('auto', true);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    this.lastFrameMs = performance.now();
+    this.pushHud(true);
+    this.loop(this.lastFrameMs);
+  }
+
+  private buildPresets(): Record<VantageId, CameraPreset> {
+    const gzY = getTerrainHeight(0, 0, this.activeMapId);
+    const jY = getTerrainHeight(SITES.jumbo.x, SITES.jumbo.z, this.activeMapId);
+    const sY = getTerrainHeight(SITES.sheds.x, SITES.sheds.z, this.activeMapId);
+    const rY = getTerrainHeight(SITES.ranch.x, SITES.ranch.z, this.activeMapId);
+    const bY = getTerrainHeight(SITES.s10000.x, SITES.s10000.z, this.activeMapId);
+    const wY = getTerrainHeight(SITES.town.x, SITES.town.z, this.activeMapId);
+
+    return {
       auto: {
         pos: new THREE.Vector3(-82, gzY + 13.5, 98),
         target: new THREE.Vector3(0, gzY + 16.5, 0),
@@ -385,7 +416,6 @@ export class TrinityEngine {
         fov: 44,
       },
       jumbo: {
-        // Short orbit pivot centered beside Jumbo so dragging orbits the vessel cleanly while aiming at GZ
         pos: new THREE.Vector3(SITES.jumbo.x - 30, jY + 8.5, SITES.jumbo.z - 14),
         target: new THREE.Vector3(SITES.jumbo.x + 10, jY + 11.8, SITES.jumbo.z + 16),
         fov: 42,
@@ -396,7 +426,6 @@ export class TrinityEngine {
         fov: 42,
       },
       town: {
-        // Standing in Engle Junction Main Street, looking up the street toward the Shot Tower
         pos: new THREE.Vector3(SITES.town.x + 34, wY + 8.2, SITES.town.z - 34),
         target: new THREE.Vector3(SITES.town.x - 21, wY + 15.0, SITES.town.z + 21),
         fov: 44,
@@ -407,7 +436,6 @@ export class TrinityEngine {
         fov: 40,
       },
       s10000: {
-        // Perched on the S-10000 bunker berm looking past Oppenheimer & observers (left), Jeep (right), straight to GZ
         pos: new THREE.Vector3(SITES.s10000.x + 7.2, bY + 6.4, SITES.s10000.z + 3.0),
         target: new THREE.Vector3(SITES.s10000.x + 3.6, bY + 10.2, SITES.s10000.z - 42.0),
         fov: 46,
@@ -418,16 +446,6 @@ export class TrinityEngine {
         fov: 46,
       },
     };
-
-    // Apply opening hero shot immediately
-    this.applyPreset('auto', true);
-
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
-    this.resizeObserver.observe(container);
-
-    this.lastFrameMs = performance.now();
-    this.pushHud(true);
-    this.loop(this.lastFrameMs);
   }
 
   private markInteracted(): void {
@@ -602,7 +620,10 @@ export class TrinityEngine {
     this.camera.updateProjectionMatrix();
     this.updateFirstPersonCamera();
 
-    const arrival = getShockArrivalTime(this.getCameraDistFromGZ());
+    const arrival = getShockArrivalTime(
+      this.getCameraDistFromGZ(),
+      getYieldConfig(this.activeYieldId).yieldKt
+    );
     this.shockHitFlag = this.simTime >= arrival;
     this.shockShakeTimer = -1;
     this.audio.resetTriggers(this.simTime, arrival);
@@ -629,7 +650,10 @@ export class TrinityEngine {
       this.controls.update();
     }
     this.returnView = null;
-    const arrival = getShockArrivalTime(this.getCameraDistFromGZ());
+    const arrival = getShockArrivalTime(
+      this.getCameraDistFromGZ(),
+      getYieldConfig(this.activeYieldId).yieldKt
+    );
     this.shockHitFlag = this.simTime >= arrival;
     this.shockShakeTimer = -1;
     this.audio.resetTriggers(this.simTime, arrival);
@@ -658,7 +682,10 @@ export class TrinityEngine {
     this.playing = !this.playing;
     if (this.playing) {
       const dist = this.getCameraDistFromGZ();
-      this.audio.resetTriggers(this.simTime, getShockArrivalTime(dist));
+      this.audio.resetTriggers(
+        this.simTime,
+        getShockArrivalTime(dist, getYieldConfig(this.activeYieldId).yieldKt)
+      );
     }
     this.pushHud(true);
   }
@@ -668,7 +695,10 @@ export class TrinityEngine {
     this.playing = p;
     if (p) {
       const dist = this.getCameraDistFromGZ();
-      this.audio.resetTriggers(this.simTime, getShockArrivalTime(dist));
+      this.audio.resetTriggers(
+        this.simTime,
+        getShockArrivalTime(dist, getYieldConfig(this.activeYieldId).yieldKt)
+      );
     }
     this.pushHud(true);
   }
@@ -681,7 +711,7 @@ export class TrinityEngine {
     this.flashWhiteImpulse = 0; // Never blind user while manually scrubbing
     this.shockShakeTimer = -1;
     const dist = this.getCameraDistFromGZ();
-    const arrival = getShockArrivalTime(dist);
+    const arrival = getShockArrivalTime(dist, getYieldConfig(this.activeYieldId).yieldKt);
     this.shockHitFlag = this.simTime >= arrival;
     this.audio.resetTriggers(this.simTime, arrival);
 
@@ -703,6 +733,73 @@ export class TrinityEngine {
   public setTimeScaleMode(mode: TimeScaleMode): void {
     this.audio.unlock();
     this.timeScaleMode = mode;
+    this.pushHud(true);
+  }
+
+  public setYield(yieldId: NukeYieldId): void {
+    if (this.activeYieldId === yieldId) return;
+    this.audio.unlock();
+    this.markInteracted();
+    this.activeYieldId = yieldId;
+    const yKt = getYieldConfig(yieldId).yieldKt;
+
+    this.detonation.setYield(yKt);
+    this.structures.setYield(yKt);
+    this.town.setYield(yKt);
+
+    const arrival = getShockArrivalTime(this.getCameraDistFromGZ(), yKt);
+    this.shockHitFlag = this.simTime >= arrival;
+    this.shockShakeTimer = -1;
+    this.audio.resetTriggers(this.simTime, arrival);
+
+    if (!this.possessedId && this.activeVantage === 'auto' && this.autoTrackEngaged) {
+      this.computeAutoTrackPose(this.simTime, this._desiredAutoPos, this._desiredAutoTarget);
+      this.camera.position.copy(this._desiredAutoPos);
+      this.controls.target.copy(this._desiredAutoTarget);
+      this.controls.update();
+    }
+    this.pushHud(true);
+  }
+
+  public setMap(mapId: MapId): void {
+    if (this.activeMapId === mapId) return;
+    this.audio.unlock();
+    this.markInteracted();
+    if (this.possessedId) this.releasePerson(false);
+
+    this.scene.remove(this.detonation.group);
+    this.scene.remove(this.people.group);
+    this.scene.remove(this.town.group);
+    this.scene.remove(this.structures.group);
+    this.scene.remove(this.terrain.group);
+    this.scene.remove(this.environment.group);
+
+    this.detonation.dispose();
+    this.people.dispose();
+    this.town.dispose();
+    this.structures.dispose();
+    this.terrain.dispose();
+    this.environment.dispose();
+
+    this.activeMapId = mapId;
+    const yKt = getYieldConfig(this.activeYieldId).yieldKt;
+    this.scene.background = new THREE.Color(mapId === 'river_valley' ? 0x0b1721 : 0x0a1120);
+
+    this.environment = createEnvironmentSystem(mapId);
+    this.scene.add(this.environment.group);
+    this.terrain = createTerrainSystem(mapId);
+    this.scene.add(this.terrain.group);
+    this.structures = createStructuresSystem(mapId, yKt);
+    this.scene.add(this.structures.group);
+    this.town = createTownSystem(mapId, yKt);
+    this.scene.add(this.town.group);
+    this.people = createPeopleSystem(mapId, yKt);
+    this.scene.add(this.people.group);
+    this.detonation = createDetonationSystem(this.structures.guyWireAnchors, mapId, yKt);
+    this.scene.add(this.detonation.group);
+
+    this.presets = this.buildPresets();
+    this.applyPreset(this.activeVantage, true);
     this.pushHud(true);
   }
 
@@ -757,14 +854,14 @@ export class TrinityEngine {
 
     // Re-sync shockwave arrival trigger for the new camera station distance
     const dist = Math.hypot(endPos.x, endPos.z);
-    const arrival = getShockArrivalTime(dist);
+    const arrival = getShockArrivalTime(dist, getYieldConfig(this.activeYieldId).yieldKt);
     this.shockHitFlag = this.simTime >= arrival;
     this.shockShakeTimer = -1;
     this.audio.resetTriggers(this.simTime, arrival);
   }
 
   private computeAutoTrackPose(t: number, outPos: THREE.Vector3, outTarget: THREE.Vector3): void {
-    const gzY = getTerrainHeight(0, 0);
+    const gzY = getTerrainHeight(0, 0, this.activeMapId);
     if (t <= 0) {
       // Iconic opening hero framing looking NE across floodlit 100-ft tower toward dawn Oscura Mtns
       const breathe = this.userHasInteracted ? 0 : Math.sin(this.wallTime * 0.42) * 3.8;
@@ -773,19 +870,24 @@ export class TrinityEngine {
       return;
     }
 
-    const blast = evaluateBlastState(t);
-    // Smooth graceful crane retreat keeping fireball (0.1ms–1s) and 10.8 km mushroom cloud framed
-    const earlyDist = Math.max(128, blast.capRadius * 2.85 + 72);
-    const lateDist = blast.fireballTopY * 1.48 + 380;
+    const yieldKt = getYieldConfig(this.activeYieldId).yieldKt;
+    const blast = evaluateBlastState(t, yieldKt);
+    const yScale = Math.cbrt(yieldKt / 21.0);
+    // Smooth crane retreat keeping fireball and full mushroom cloud framed from 20t up to 50Mt
+    const earlyDist = Math.max(
+      85 * clamp(yScale, 0.45, 3.2),
+      blast.capRadius * 2.85 + 72 * clamp(yScale, 0.35, 2.5)
+    );
+    const lateDist = blast.fireballTopY * 1.48 + Math.max(140, 380 * clamp(yScale, 0.25, 2.2));
     const dist = Math.max(earlyDist, lateDist * smoothstep(0.35, 3.2, t));
 
     // Gentle orbital sweep staying in the SW quadrant so the eastern dawn stays framed behind the cloud!
     const az = lerp(Math.atan2(98, -82), Math.atan2(0.85, -0.52), smoothstep(0.0, 120.0, t));
-    const alt = gzY + 13.5 + smoothstep(0.1, 4.0, t) * 45 + blast.fireballTopY * 0.22;
+    const alt = gzY + 13.5 + smoothstep(0.1, 4.0, t) * 45 * clamp(yScale, 0.3, 2.0) + blast.fireballTopY * 0.22;
 
-    outPos.set(Math.cos(az) * dist, Math.min(3600, alt), Math.sin(az) * dist);
+    outPos.set(Math.cos(az) * dist, Math.min(44000, alt), Math.sin(az) * dist);
     const lookY = lerp(gzY + 20, blast.fireballTopY * 0.46, smoothstep(0.02, 2.5, t));
-    outTarget.set(smoothstep(1400, 8500, lookY) * 140, lookY, 0);
+    outTarget.set(smoothstep(1400, 16000, lookY) * 140 * clamp(yScale, 0.4, 2.2), lookY, 0);
   }
 
   private getEffectiveTimeScale(t: number): number {
@@ -821,8 +923,9 @@ export class TrinityEngine {
       }
     }
 
-    // 2. Evaluate exact Trinity blast physics
-    const blast = evaluateBlastState(this.simTime);
+    // 2. Evaluate exact yield-scaled blast physics
+    const yieldKt = getYieldConfig(this.activeYieldId).yieldKt;
+    const blast = evaluateBlastState(this.simTime, yieldKt);
     const dawnProgress = smoothstep(-10, 180, this.simTime);
 
     if (this.possessedId) {
@@ -853,7 +956,8 @@ export class TrinityEngine {
     // 3. Trigger crisp, non-blinding detonation flash impulse on forward crossing of T = 0
     if (this.playing && this.prevSimTime <= 0 && this.simTime > 0) {
       const dist = this.getCameraDistFromGZ();
-      const prox = clamp(1.0 / (1.0 + dist / 6500), 0.22, 0.55);
+      const proxRange = 6500 * clamp(Math.cbrt(yieldKt / 21.0), 0.35, 3.0);
+      const prox = clamp(1.0 / (1.0 + dist / proxRange), 0.22, 0.58);
       this.flashWhiteImpulse = 0.85 * prox;
     }
     this.flashWhiteImpulse *= Math.exp(-rawDt * 5.2);
@@ -884,8 +988,12 @@ export class TrinityEngine {
 
     if (!this.possessedId) this.controls.update();
 
-    // Prevent camera from dipping beneath desert terrain
-    const groundAtCam = getTerrainHeight(this.camera.position.x, this.camera.position.z);
+    // Prevent camera from dipping beneath terrain
+    const groundAtCam = getTerrainHeight(
+      this.camera.position.x,
+      this.camera.position.z,
+      this.activeMapId
+    );
     const minEyeHeight = this.possessedId ? 1.24 : 2.0;
     if (this.camera.position.y < groundAtCam + minEyeHeight) {
       this.camera.position.y = groundAtCam + minEyeHeight;
@@ -902,8 +1010,8 @@ export class TrinityEngine {
 
     // 5. Physically delayed seismic/acoustic shockwave arrival at current camera distance
     const camDistM = this.getCameraDistFromGZ();
-    const camArrivalS = getShockArrivalTime(camDistM);
-    const camPeakPsi = getPeakOverpressurePsi(camDistM);
+    const camArrivalS = getShockArrivalTime(camDistM, yieldKt);
+    const camPeakPsi = getPeakOverpressurePsi(camDistM, yieldKt);
 
     if (this.playing && !this.shockHitFlag && this.simTime >= camArrivalS && this.simTime > 0) {
       this.shockHitFlag = true;
@@ -943,7 +1051,8 @@ export class TrinityEngine {
       dawnProgress,
       this.environment.fogWest,
       this.environment.fogEast,
-      this.environment.fogZenith
+      this.environment.fogZenith,
+      this.wallTime
     );
     this.structures.update(
       blast,
@@ -990,14 +1099,16 @@ export class TrinityEngine {
 
   private pushHud(force: boolean, shockPulse = 0): void {
     if (force) this.lastHudPushMs = performance.now();
-    const blast = evaluateBlastState(this.simTime);
+    const yieldCfg = getYieldConfig(this.activeYieldId);
+    const mapOption = MAP_OPTIONS.find((m) => m.id === this.activeMapId) ?? MAP_OPTIONS[0];
+    const blast = evaluateBlastState(this.simTime, yieldCfg.yieldKt);
     const camDistM = this.getCameraDistFromGZ();
-    const camArrivalS = getShockArrivalTime(camDistM);
-    const camPeakPsi = getPeakOverpressurePsi(camDistM);
+    const camArrivalS = getShockArrivalTime(camDistM, yieldCfg.yieldKt);
+    const camPeakPsi = getPeakOverpressurePsi(camDistM, yieldCfg.yieldKt);
 
     // Project 3D landmark pins cleanly into screen percentages
     const pins: ProjectedPin[] = LANDMARK_LIST.map((site) => {
-      const sy = getTerrainHeight(site.x, site.z) + site.heightOffsetM;
+      const sy = getTerrainHeight(site.x, site.z, this.activeMapId) + site.heightOffsetM;
       this._proj.set(site.x, sy, site.z);
       const distToCam = this.camera.position.distanceTo(this._proj);
       this._proj.project(this.camera);
@@ -1007,13 +1118,22 @@ export class TrinityEngine {
       const onScreen = inFront && xPct > 3 && xPct < 97 && yPct > 6 && yPct < 88;
       // Hide pin if right on top of camera or obscured by blinding peak flash
       const tooClose = distToCam < 22;
-      const distFade = clamp(1.0 - (distToCam - 18000) / 14000, 0.35, 1.0);
+      const distFade = clamp(1.0 - (distToCam - 45000) / 35000, 0.35, 1.0);
       const flashFade = 1.0 - clamp(this.flashWhiteImpulse * 1.4, 0, 0.92);
       // Hide GZ Tower pin once engulfed by huge mushroom cloud unless looking closely at crater
       const hideGZ = site.id === 'gz' && blast.detonated && this.simTime < 12 && distToCam > 180;
 
+      const siteArrivalS = getShockArrivalTime(site.distanceM, yieldCfg.yieldKt);
+      const sitePeakPsi = getPeakOverpressurePsi(site.distanceM, yieldCfg.yieldKt);
+      const engulfedR = blast.detonated ? Math.max(blast.craterRadius, blast.earlyFireballRadius * 0.9) : 0;
+
       let status: ProjectedPin['status'] = 'intact';
-      let sublabel = site.distanceM < 10 ? '0 m' : site.distanceM >= 1000 ? `${(site.distanceM / 1000).toFixed(1)} km` : `${Math.round(site.distanceM)} m`;
+      let sublabel =
+        site.distanceM < 10
+          ? '0 m'
+          : site.distanceM >= 1000
+          ? `${(site.distanceM / 1000).toFixed(1)} km`
+          : `${Math.round(site.distanceM)} m`;
       if (site.id === 'oscura') {
         status = 'landmark';
       } else if (site.id === 'gz') {
@@ -1021,11 +1141,14 @@ export class TrinityEngine {
           status = 'vaporized';
           sublabel = 'TRINITITE CRATER';
         }
-      } else if (this.simTime >= site.arrivalS) {
+      } else if (blast.detonated && site.distanceM < engulfedR) {
+        status = 'vaporized';
+        sublabel = 'INSIDE FIREBALL';
+      } else if (this.simTime >= siteArrivalS) {
         status = 'hit';
-        sublabel = `${sublabel} · ${site.peakPsi.toFixed(site.peakPsi >= 10 ? 0 : 1)} PSI`;
+        sublabel = `${sublabel} · ${sitePeakPsi.toFixed(sitePeakPsi >= 10 ? 0 : 1)} PSI`;
       } else if (blast.detonated) {
-        const eta = Math.max(0, site.arrivalS - this.simTime);
+        const eta = Math.max(0, siteArrivalS - this.simTime);
         sublabel = `${sublabel} · −${eta.toFixed(1)}s`;
       }
 
@@ -1078,6 +1201,12 @@ export class TrinityEngine {
       hoveredPerson: hovered
         ? { id: hovered.id, name: hovered.name, x: this.hoverX, y: this.hoverY }
         : null,
+      mapId: this.activeMapId,
+      mapLabel: mapOption.label,
+      yieldId: this.activeYieldId,
+      yieldKt: yieldCfg.yieldKt,
+      yieldName: yieldCfg.name,
+      yieldDisplay: yieldCfg.yieldDisplay,
       muted: this.audio.isMuted(),
       pins,
     });
@@ -1096,6 +1225,12 @@ export class TrinityEngine {
     window.removeEventListener('keyup', this.onFirstPersonKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
     this.heldKeys.clear();
+    this.detonation.dispose();
+    this.people.dispose();
+    this.town.dispose();
+    this.structures.dispose();
+    this.terrain.dispose();
+    this.environment.dispose();
     this.controls.dispose();
     this.audio.dispose();
     this.composer.dispose();

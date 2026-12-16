@@ -14,6 +14,10 @@ import {
 import { HudSnapshot, TrinityEngine } from './sim/engine';
 import { PEOPLE_CATALOG } from './sim/people';
 import {
+  MAP_OPTIONS,
+  MapId,
+  NUKE_YIELDS,
+  NukeYieldId,
   TIME_SCALE_OPTIONS,
   TIMELINE_TICKS,
   TimeScaleMode,
@@ -84,6 +88,12 @@ const INITIAL_HUD: HudSnapshot = {
   possessedName: null,
   possessedSite: null,
   hoveredPerson: null,
+  mapId: 'desert',
+  mapLabel: 'Jornada Desert',
+  yieldId: 'trinity',
+  yieldKt: 21.0,
+  yieldName: 'TRINITY',
+  yieldDisplay: '21.0 KT',
   muted: false,
   pins: [],
 };
@@ -156,6 +166,15 @@ export function App() {
 
   const handleScrub = useCallback((u: number) => {
     engineRef.current?.setTime(sliderToTime(u));
+  }, []);
+
+  const handleYieldChange = useCallback((id: NukeYieldId) => {
+    engineRef.current?.setYield(id);
+  }, []);
+
+  const handleMapChange = useCallback((id: MapId) => {
+    setShowPeople(false);
+    engineRef.current?.setMap(id);
   }, []);
 
   useEffect(() => {
@@ -304,15 +323,15 @@ export function App() {
         </div>
       )}
 
-      {/* Top-Left Compact Mission Header & Precision Clock */}
-      <div className="fixed top-4 left-4 sm:top-5 sm:left-5 z-20 flex flex-col gap-1.5 pointer-events-none">
+      {/* Top-Left Compact Mission Header, Yield & Map Selector */}
+      <div className="fixed top-4 left-4 sm:top-5 sm:left-5 z-20 flex flex-col gap-1.5 pointer-events-none max-w-[calc(100vw-32px)] sm:max-w-[332px]">
         <div className="hud-glass rounded-lg px-3.5 py-2.5 pointer-events-auto">
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-sm sm:text-base font-semibold tracking-[0.22em] text-stone-50">
-              TRINITY
+          <div className="flex items-baseline gap-2.5 flex-wrap">
+            <h1 className="text-sm sm:text-base font-semibold tracking-[0.20em] text-stone-50">
+              {hud.yieldName}
             </h1>
-            <span className="font-mono-tech text-[10px] tracking-[0.14em] text-stone-400">
-              16 JUL 1945 · 21.0 KT
+            <span className="font-mono-tech text-[10px] tracking-[0.12em] text-stone-400">
+              {hud.yieldDisplay} · {hud.mapLabel.toUpperCase()}
             </span>
           </div>
 
@@ -332,11 +351,61 @@ export function App() {
             <span className="text-stone-600 hidden sm:inline">·</span>
             <span className="hidden sm:inline text-stone-400/90">{hud.phaseLabel}</span>
           </div>
+
+          {/* Yield Size & Terrain Map Selectors */}
+          <div className="mt-2 pt-2 border-t border-white/10 flex flex-col gap-1.5">
+            <div className="flex items-center gap-1 flex-wrap">
+              <span className="font-mono-tech text-[9px] tracking-[0.12em] text-stone-500 mr-0.5">
+                YIELD
+              </span>
+              {NUKE_YIELDS.map((y) => {
+                const active = hud.yieldId === y.id;
+                return (
+                  <button
+                    key={y.id}
+                    type="button"
+                    onClick={() => handleYieldChange(y.id)}
+                    title={`${y.name} (${y.yieldDisplay})`}
+                    className={`px-1.5 py-0.5 rounded font-mono-tech text-[10px] transition-colors cursor-pointer border ${
+                      active
+                        ? 'bg-amber-400/22 text-amber-200 border-amber-300/45'
+                        : 'bg-white/[0.04] text-stone-400 border-white/8 hover:text-stone-100 hover:bg-white/10'
+                    }`}
+                  >
+                    {y.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="font-mono-tech text-[9px] tracking-[0.12em] text-stone-500 mr-0.5">
+                MAP
+              </span>
+              {MAP_OPTIONS.map((m) => {
+                const active = hud.mapId === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleMapChange(m.id)}
+                    title={m.subtitle}
+                    className={`flex-1 px-2 py-0.5 rounded font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer border ${
+                      active
+                        ? 'bg-emerald-400/18 text-emerald-200 border-emerald-300/40'
+                        : 'bg-white/[0.04] text-stone-400 border-white/8 hover:text-stone-100 hover:bg-white/10'
+                    }`}
+                  >
+                    {m.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
 
       {/* Top-Right Compact Controls & Collapsible Physics Telemetry */}
-      <div ref={peopleMenuRef} className="fixed top-[106px] right-4 sm:top-5 sm:right-5 z-20 flex flex-col items-end gap-2">
+      <div ref={peopleMenuRef} className="fixed top-[178px] right-4 sm:top-5 sm:right-5 z-20 flex flex-col items-end gap-2">
         <div className="hud-glass relative rounded-lg p-1 flex items-center gap-1">
           <button
             type="button"

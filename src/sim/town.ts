@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import {
+  BURST_HEIGHT_M,
   BlastState,
+  MapId,
   SITES,
+  YIELD_KT,
   clamp,
+  getPeakOverpressurePsi,
   getShockArrivalTime,
   lerp,
   mulberry32,
@@ -15,11 +19,6 @@ import { VoxelBuilder } from './voxelBuilder';
  * ENGLE JUNCTION — a small 1945 New Mexico township at 2,503 m northeast of Ground Zero.
  * Everything is built axis-aligned in local space, then the whole town group is yaw-rotated
  * so local +X aims straight down Main Street toward the Shot Tower.
- *
- * Damage realism is staged chronologically after the exact shock arrival:
- *   +0.02 s glass blow-out  →  +0.25 s roof lift  →  +0.35 s false fronts topple
- *   +0.5 s chimneys topple  →  +0.9 s steeple falls  →  +1.4 s water tank slides
- *   +1.8 s silos buckle  →  vehicles skid & roll throughout
  */
 
 const TOWN_VERT = /* glsl */ `
@@ -42,6 +41,9 @@ const TOWN_VERT = /* glsl */ `
 const TOWN_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uThermalDose;
+  uniform float uAblateRadius;
+  uniform float uScorchRadius;
+  uniform vec3 uBurstOrigin;
   uniform vec3 uFireballPos;
   uniform vec3 uFireballColor;
   uniform float uFlashIntensity;
@@ -56,14 +58,22 @@ const TOWN_FRAG = /* glsl */ `
   varying float vDist;
 
   void main() {
+    float ablateGlow = 0.0;
+    if (uAblateRadius > 0.5) {
+      float dBurst = length(vWorldPos - uBurstOrigin);
+      if (dBurst < uAblateRadius) discard;
+      float edge = uAblateRadius + max(3.5, uAblateRadius * 0.10);
+      ablateGlow = (1.0 - smoothstep(uAblateRadius, edge, dBurst)) * 3.8;
+    }
+
     vec3 N = normalize(vNormal);
     vec3 albedo = vColor;
 
-    // Thermal pulse scorch on surfaces facing Ground Zero (2,503 m away!)
+    // Thermal pulse scorch on surfaces facing Ground Zero scaled by yield scorch radius
     float rGZ = length(vWorldPos.xz);
     float facing = clamp(dot(normalize(vWorldPos), normalize(vec3(1.0, 0.0, -1.0))) * 0.5 + 0.5, 0.0, 1.0);
-    float scorch = (1.0 - smoothstep(1200.0, 2400.0, rGZ)) * uThermalDose * 0.30 * facing;
-    albedo = mix(albedo, albedo * vec3(0.34, 0.29, 0.26), scorch);
+    float scorch = (1.0 - smoothstep(uScorchRadius * 0.45, max(uScorchRadius * 1.15, 2400.0), rGZ)) * uThermalDose * 0.52 * facing;
+    albedo = mix(albedo, albedo * vec3(0.28, 0.23, 0.20), scorch);
 
     // Pre-dawn hemisphere + eastern dawn sun
     vec3 skyAmb = mix(vec3(0.14, 0.20, 0.34), vec3(0.22, 0.29, 0.43), uDawnProgress);
@@ -83,7 +93,7 @@ const TOWN_FRAG = /* glsl */ `
       lighting += vec3(0.54, 0.28, 0.88) * uVioletGlow * (0.25 + 0.75 * ndl) * atten * 0.68;
     }
 
-    vec3 col = albedo * lighting;
+    vec3 col = albedo * lighting + vec3(1.0, 0.88, 0.68) * ablateGlow;
 
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
@@ -99,6 +109,7 @@ interface BreakPiece {
   base: THREE.Vector3;
   baseQuat: THREE.Quaternion;
   tFail: number;
+  minPsi: number;
   mode: BreakMode;
   outX: number;
   outZ: number;
@@ -115,6 +126,7 @@ interface TownDebris {
   rotSpeed: number;
   scale: THREE.Vector3;
   color: THREE.Color;
+  offsetS: number;
   spawnTime: number;
   groundY: number;
 }
@@ -122,16 +134,20 @@ interface TownDebris {
 export interface TownSystem {
   group: THREE.Group;
   update: (blast: BlastState, wallTime: number, dawnProgress: number) => void;
+  setYield: (yieldKt: number) => void;
+  dispose: () => void;
 }
 
-export function createTownSystem(): TownSystem {
+export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD_KT): TownSystem {
   const group = new THREE.Group();
   group.name = 'EngleJunctionTown';
 
   const townX = SITES.town.x;
   const townZ = SITES.town.z;
-  const groundY = getTerrainHeight(townX, townZ) + 0.14;
-  const arrivalS = getShockArrivalTime(SITES.town.distanceM);
+  const groundY = getTerrainHeight(townX, townZ, mapId) + 0.14;
+  let activeYieldKt = initialYieldKt;
+  let arrivalS = getShockArrivalTime(SITES.town.distanceM, activeYieldKt);
+  let peakPsi = getPeakOverpressurePsi(SITES.town.distanceM, activeYieldKt);
 
   // Whole town is yaw-rotated so local +X aims down Main Street at the Shot Tower
   const townRoot = new THREE.Group();
@@ -142,6 +158,9 @@ export function createTownSystem(): TownSystem {
   const uniforms = {
     uTime: { value: -3.0 },
     uThermalDose: { value: 0 },
+    uAblateRadius: { value: 0 },
+    uScorchRadius: { value: 740 },
+    uBurstOrigin: { value: new THREE.Vector3(0, BURST_HEIGHT_M, 0) },
     uFireballPos: { value: new THREE.Vector3(0, 120, 0) },
     uFireballColor: { value: new THREE.Color(1, 0.96, 0.88) },
     uFlashIntensity: { value: 0 },
@@ -173,7 +192,8 @@ export function createTownSystem(): TownSystem {
     outZ: number,
     dist: number,
     lift: number,
-    spin: number
+    spin: number,
+    minPsi = 0.55
   ) => {
     obj.updateMatrix();
     pieces.push({
@@ -181,6 +201,7 @@ export function createTownSystem(): TownSystem {
       base: obj.position.clone(),
       baseQuat: obj.quaternion.clone(),
       tFail,
+      minPsi,
       mode,
       outX,
       outZ,
@@ -254,7 +275,8 @@ export function createTownSystem(): TownSystem {
     y: number,
     steps: number,
     palette: number[],
-    tFail: number
+    tFail: number,
+    minPsi = 0.72
   ) => {
     const vb = new VoxelBuilder(seed++);
     for (let s = 0; s < steps; s++) {
@@ -267,11 +289,11 @@ export function createTownSystem(): TownSystem {
     mesh.position.set(cx, y, cz);
     townRoot.add(mesh);
     const o = outward();
-    addPiece(mesh, tFail, 'lift', o.x, o.z, 7 + rand() * 11, 4 + rand() * 6, (rand() - 0.5) * 2.6);
+    addPiece(mesh, tFail, 'lift', o.x, o.z, 7 + rand() * 11, 4 + rand() * 6, (rand() - 0.5) * 2.6, minPsi);
   };
 
   /** Breakable brick chimney built from its base pivot (topples with a bounce). */
-  const addChimney = (cx: number, cz: number, w: number, h: number, y: number, tFail: number) => {
+  const addChimney = (cx: number, cz: number, w: number, h: number, y: number, tFail: number, minPsi = 0.65) => {
     const vb = new VoxelBuilder(seed++);
     vb.addVoxelWall(-w * 0.5, 0, -w * 0.5, w, h, w, 0.48, brick);
     vb.addCentered(0, h, 0, w + 0.25, 0.28, w + 0.25, 0x5a524a, 0.03);
@@ -279,11 +301,11 @@ export function createTownSystem(): TownSystem {
     mesh.position.set(cx, y, cz);
     townRoot.add(mesh);
     const o = outward();
-    addPiece(mesh, tFail, 'topple', o.x, o.z, h * 0.55, 0, 0);
+    addPiece(mesh, tFail, 'topple', o.x, o.z, h * 0.55, 0, 0, minPsi);
   };
 
   /** Breakable wooden false-front facade (classic Old West main street). */
-  const addFalseFront = (cx: number, cz: number, w: number, h: number, frontSign: 1 | -1, tFail: number) => {
+  const addFalseFront = (cx: number, cz: number, w: number, h: number, frontSign: 1 | -1, tFail: number, minPsi = 0.6) => {
     const vb = new VoxelBuilder(seed++);
     vb.addVoxelWall(-w * 0.5, 0, -0.45, w, h, 0.9, 0.62, clapboard);
     vb.addCentered(0, h, 0, w + 0.5, 0.32, 1.15, 0x4e4239, 0.03);
@@ -291,7 +313,7 @@ export function createTownSystem(): TownSystem {
     mesh.position.set(cx, 0.18, cz + frontSign * 0.15);
     townRoot.add(mesh);
     const o = outward();
-    addPiece(mesh, tFail, 'topple', o.x, o.z, h * 0.5, 0, 0);
+    addPiece(mesh, tFail, 'topple', o.x, o.z, h * 0.5, 0, 0, minPsi);
   };
 
   /** Breakable window glass pane (blows inward/outward on shock arrival!). */
@@ -301,7 +323,7 @@ export function createTownSystem(): TownSystem {
     const mesh = new THREE.Mesh(vb.build(), townMat);
     mesh.position.set(cx, y, cz);
     townRoot.add(mesh);
-    addPiece(mesh, tFail, 'vanish', -1, 0, 0, 0, 0);
+    addPiece(mesh, tFail, 'vanish', -1, 0, 0, 0, 0, 0.18);
   };
 
   // =========================================================================
@@ -372,7 +394,7 @@ export function createTownSystem(): TownSystem {
   townRoot.add(cupola);
   {
     const o = outward();
-    addPiece(cupola, 0.78, 'topple', o.x, o.z, 2.6, 0, 0);
+    addPiece(cupola, 0.78, 'topple', o.x, o.z, 2.6, 0, 0, 0.9);
   }
   addGlass(-50, -15.45, 3.0, 1.3, 1.2, 0.03);
   addGlass(-42, -15.45, 3.0, 1.3, 1.2, 0.03);
@@ -403,7 +425,7 @@ export function createTownSystem(): TownSystem {
   townRoot.add(steeple);
   {
     const o = outward();
-    addPiece(steeple, 0.9, 'topple', o.x, o.z, 6.5, 0, 0);
+    addPiece(steeple, 0.9, 'topple', o.x, o.z, 6.5, 0, 0, 0.95);
   }
   addGlass(32, -12.9, 3.6, 1.5, 2.3, 0.03);
   addGlass(28.2, -12.9, 3.6, 1.2, 2.0, 0.03);
@@ -422,7 +444,77 @@ export function createTownSystem(): TownSystem {
     silo.position.set(58 + sxo, 0, -22 + szo);
     townRoot.add(silo);
     const o = outward();
-    addPiece(silo, 1.8, 'topple', o.x, o.z, 7.5, 0, 0);
+    addPiece(silo, 1.8, 'topple', o.x, o.z, 7.5, 0, 0, 1.1);
+  }
+
+  // --- EXPANDED TOWNSHIP DISTRICTS (2nd/3rd avenues, civic & residential) ---
+  // Town Hall & Clock Tower (brick civic hall facing Main St)
+  addShell(staticVB, -20, 38, 16, 10, 6.2, brick, -1, true, 0.74);
+  addRoofPiece(-20, 38, 16, 10, 6.55, 5, tarRoof, 0.31);
+  const clockVB = new VoxelBuilder(seed++);
+  clockVB.addVoxelWall(-1.45, 0, -1.45, 2.9, 4.6, 2.9, 0.55, brick);
+  clockVB.addCentered(0, 2.5, -1.52, 1.35, 1.35, 0.18, 0xe8dec8, 0.02); // clock face
+  clockVB.addCentered(0, 4.6, 0, 3.5, 0.36, 3.5, 0x4e4239, 0.03);
+  for (let s = 0; s < 4; s++) {
+    clockVB.addCentered(0, 4.96 + s * 0.65, 0, 2.6 - s * 0.58, 0.65, 2.6 - s * 0.58, 0x4a4e55, 0.03);
+  }
+  const clockTower = new THREE.Mesh(clockVB.build(), townMat);
+  clockTower.position.set(-20, 6.55, 36.2);
+  townRoot.add(clockTower);
+  {
+    const o = outward();
+    addPiece(clockTower, 0.85, 'topple', o.x, o.z, 4.2, 0, 0, 1.0);
+  }
+  addGlass(-24, 32.95, 3.3, 1.3, 1.2, 0.03);
+  addGlass(-16, 32.95, 3.3, 1.3, 1.2, 0.03);
+
+  // Hardware & Feed Store (north side behind Diner)
+  addShell(staticVB, 22, 38, 14, 9.5, 5.2, clapboard, -1, true, 0.7);
+  addFalseFront(22, 38 - 4.75 - 0.45, 15.2, 7.6, -1, 0.34, 0.65);
+  addRoofPiece(22, 38, 14, 9.5, 5.55, 5, shingle, 0.29);
+  addGlass(18.5, 33.2, 2.95, 1.2, 1.1, 0.03);
+  addGlass(25.5, 33.2, 2.95, 1.2, 1.1, 0.03);
+
+  // Two-story Boarding House (NE residential corner)
+  addShell(staticVB, 68, 34, 14, 10, 7.6, clapboard, -1, true, 0.72);
+  addRoofPiece(68, 34, 14, 10, 7.95, 5, shingle, 0.28);
+  addChimney(72.5, 36.5, 1.1, 3.2, 7.8, 0.56);
+  addGlass(64, 28.95, 3.0, 1.2, 1.15, 0.03);
+  addGlass(72, 28.95, 3.0, 1.2, 1.15, 0.03);
+  addGlass(64, 28.95, 6.1, 1.2, 1.15, 0.03);
+  addGlass(72, 28.95, 6.1, 1.2, 1.15, 0.03);
+
+  // Post Office & Telegraph (south side behind Church/Silos)
+  addShell(staticVB, 52, -38, 10, 8, 4.5, brick, 1, true, 0.68);
+  addRoofPiece(52, -38, 10, 8, 4.85, 4, tarRoof, 0.28);
+  addChimney(55, -40, 0.95, 2.6, 4.7, 0.54);
+  addGlass(49.5, -33.95, 2.85, 1.15, 1.1, 0.03);
+
+  // Lumberyard Office & Stacked Timber Piles (SW rail district)
+  addShell(staticVB, -50, -38, 11, 8, 4.2, clapboard, 1, false, 0.68);
+  addRoofPiece(-50, -38, 11, 8, 4.55, 4, shingle, 0.26);
+  for (const [lx, lz] of [[-39, -37.2], [-39, -40.5]] as Array<[number, number]>) {
+    const stackVB = new VoxelBuilder(seed++);
+    stackVB.addCentered(0, 0.65, 0, 4.8, 1.3, 2.2, 0x8e7251, 0.05);
+    stackVB.addCentered(0, 1.65, 0, 4.5, 0.65, 1.8, 0x9b7e5b, 0.05);
+    const stack = new THREE.Mesh(stackVB.build(), townMat);
+    stack.position.set(lx, 0, lz);
+    townRoot.add(stack);
+    const o = outward();
+    addPiece(stack, 0.28, 'skid', o.x, o.z, 7.5 + rand() * 5, 0.9, (rand() - 0.5) * 1.4, 0.45);
+  }
+
+  // Four additional residential cottages
+  for (const [hx, hz, hw, hd] of [
+    [-46, 38, 10, 7.5],
+    [2, 38, 10, 7.5],
+    [26, -42, 10.5, 8],
+    [-74, 34, 10, 8],
+  ] as Array<[number, number, number, number]>) {
+    addShell(staticVB, hx, hz, hw, hd, 4.1, clapboard, hz > 0 ? -1 : 1, true, 0.68);
+    addRoofPiece(hx, hz, hw, hd, 4.45, 5, shingle, 0.24);
+    addChimney(hx + hw * 0.28, hz + hd * 0.26, 0.95, 2.7, 4.3, 0.52);
+    addGlass(hx - 2.2, hz + (hz > 0 ? -1 : 1) * (hd * 0.5 + 0.05), 2.75, 1.1, 1.05, 0.03);
   }
 
   // --- SIDE STREET HOUSES & STRUCTURES ---
@@ -471,8 +563,8 @@ export function createTownSystem(): TownSystem {
   townRoot.add(wtTank);
   {
     const o = outward();
-    addPiece(wtTank, 1.4, 'lift', o.x, o.z, 12.5, 2.2, 1.35);
-    addPiece(wtLegs, 1.15, 'topple', o.x, o.z, 5.0, 0, 0);
+    addPiece(wtTank, 1.4, 'lift', o.x, o.z, 12.5, 2.2, 1.35, 1.0);
+    addPiece(wtLegs, 1.15, 'topple', o.x, o.z, 5.0, 0, 0, 1.0);
   }
 
   // Railroad depot + siding with boxcars along the south edge
@@ -515,7 +607,25 @@ export function createTownSystem(): TownSystem {
   townRoot.add(flatcar);
   {
     const o = outward();
-    addPiece(flatcar, 0.22, 'skid', o.x, o.z, 8, 0.5, 0.35);
+    addPiece(flatcar, 0.22, 'skid', o.x, o.z, 8, 0.5, 0.35, 0.38);
+  }
+  // Cylindrical steel railroad tank car
+  const tankCarVB = new VoxelBuilder(seed++);
+  tankCarVB.addCentered(0, 0.62, 0, 3.3, 0.5, 12.2, 0x3b4046, 0.04);
+  tankCarVB.addCylinder(0, 1.15, -2.5, 1.45, 5.0, 0.45, [0x3d434a, 0x4b5259], false);
+  tankCarVB.addCylinder(0, 1.15, 2.5, 1.45, 5.0, 0.45, [0x3d434a, 0x4b5259], false);
+  tankCarVB.addCentered(0, 1.35, 0, 2.8, 2.5, 10.6, 0x454b52, 0.04);
+  tankCarVB.addCylinder(0, 3.85, 0, 0.72, 0.65, 0.35, [0x5b626a], false);
+  for (const tz of [-4.8, -2.0, 2.0, 4.8]) {
+    tankCarVB.addCentered(-1.75, 0, tz, 0.3, 1.05, 1.05, 0x1b1d1f, 0.02);
+    tankCarVB.addCentered(1.75, 0, tz, 0.3, 1.05, 1.05, 0x1b1d1f, 0.02);
+  }
+  const tankCar = new THREE.Mesh(tankCarVB.build(), townMat);
+  tankCar.position.set(60, 0, -54.5);
+  townRoot.add(tankCar);
+  {
+    const o = outward();
+    addPiece(tankCar, 0.25, 'skid', o.x, o.z, 7.5, 0.45, 0.3, 0.55);
   }
 
   // Street lamps (poles + glowing heads) along Main Street
@@ -531,7 +641,7 @@ export function createTownSystem(): TownSystem {
     }
   }
 
-  // Parked 1940s sedans & pickup (skid & roll on impact!)
+  // Parked 1940s sedans & pickups (skid & roll on impact!)
   const addCar = (cx: number, cz: number, bodyCol: number, yaw: number, tFail: number) => {
     const vb = new VoxelBuilder(seed++);
     const tire = 0x1c1e20;
@@ -541,54 +651,68 @@ export function createTownSystem(): TownSystem {
       }
     }
     vb.addCentered(0, 0.52, 0, 1.95, 0.62, 5.1, bodyCol, 0.04);
-    vb.addCentered(0, 1.12, -0.45, 1.78, 0.72, 2.55, bodyCol, 0.04); // cabin
-    vb.addCentered(0, 1.55, -1.62, 1.55, 0.55, 0.18, 0x1e2830, 0.02); // windshield
+    vb.addCentered(0, 1.12, -0.45, 1.78, 0.72, 2.55, bodyCol, 0.04);
+    vb.addCentered(0, 1.55, -1.62, 1.55, 0.55, 0.18, 0x1e2830, 0.02);
     vb.addCentered(0, 1.55, 0.72, 1.55, 0.55, 0.18, 0x1e2830, 0.02);
-    vb.addCentered(0, 0.88, -2.42, 1.85, 0.42, 0.55, bodyCol, 0.03); // hood lip
+    vb.addCentered(0, 0.88, -2.42, 1.85, 0.42, 0.55, bodyCol, 0.03);
     vb.addCentered(0, 0.88, 2.42, 1.85, 0.42, 0.55, bodyCol, 0.03);
     const mesh = new THREE.Mesh(vb.build(), townMat);
     mesh.position.set(cx, 0, cz);
     mesh.rotation.y = yaw;
     townRoot.add(mesh);
     const o = outward();
-    addPiece(mesh, tFail, 'skid', o.x, o.z, 10 + rand() * 8, 1.1, (rand() - 0.5) * 2.6);
+    addPiece(mesh, tFail, 'skid', o.x, o.z, 10 + rand() * 8, 1.1, (rand() - 0.5) * 2.6, 0.35);
   };
   addCar(-36, 9.2, 0x2f3d52, 0.08, 0.15);
   addCar(14, -9.4, 0x6b2f2c, 3.05, 0.18);
   addCar(42, 9.4, 0x4a4f45, 0.02, 0.15);
   addCar(-14, -9.5, 0x2c2f33, 3.12, 0.2);
+  addCar(28, 9.2, 0x52463a, 0.05, 0.17);
+  addCar(-60, -9.5, 0x3b4d44, 3.08, 0.16);
 
-  // Pickup truck outside the depot
-  const truckVB = new VoxelBuilder(seed++);
-  for (const tx of [-1.05, 1.05]) {
-    for (const tz of [-1.9, 1.85]) {
-      truckVB.addCentered(tx, 0, tz, 0.4, 0.95, 0.95, 0x1c1e20, 0.02);
+  const addPickup = (cx: number, cz: number, yaw: number, tFail: number) => {
+    const truckVB = new VoxelBuilder(seed++);
+    for (const tx of [-1.05, 1.05]) {
+      for (const tz of [-1.9, 1.85]) {
+        truckVB.addCentered(tx, 0, tz, 0.4, 0.95, 0.95, 0x1c1e20, 0.02);
+      }
     }
-  }
-  truckVB.addCentered(0, 0.6, 0, 2.1, 0.62, 5.8, 0x3c4438, 0.04);
-  truckVB.addCentered(0, 1.2, -1.75, 1.95, 1.15, 1.6, 0x3c4438, 0.04);
-  truckVB.addCentered(0, 1.85, -2.52, 1.7, 0.52, 0.18, 0x20292f, 0.02);
-  truckVB.addCentered(0, 1.15, 1.35, 2.15, 0.72, 3.1, 0x333a2f, 0.04);
-  const pickup = new THREE.Mesh(truckVB.build(), townMat);
-  pickup.position.set(-20, 0, -40.5);
-  pickup.rotation.y = 1.15;
-  townRoot.add(pickup);
-  {
+    truckVB.addCentered(0, 0.6, 0, 2.1, 0.62, 5.8, 0x3c4438, 0.04);
+    truckVB.addCentered(0, 1.2, -1.75, 1.95, 1.15, 1.6, 0x3c4438, 0.04);
+    truckVB.addCentered(0, 1.85, -2.52, 1.7, 0.52, 0.18, 0x20292f, 0.02);
+    truckVB.addCentered(0, 1.15, 1.35, 2.15, 0.72, 3.1, 0x333a2f, 0.04);
+    const pickup = new THREE.Mesh(truckVB.build(), townMat);
+    pickup.position.set(cx, 0, cz);
+    pickup.rotation.y = yaw;
+    townRoot.add(pickup);
     const o = outward();
-    addPiece(pickup, 0.16, 'skid', o.x, o.z, 11, 1.3, 1.8);
-  }
+    addPiece(pickup, tFail, 'skid', o.x, o.z, 11, 1.3, 1.8, 0.35);
+  };
+  addPickup(-20, -40.5, 1.15, 0.16);
+  addPickup(-36, -34.0, 2.85, 0.18);
 
-  // Cottonwood trees, fences & street clutter
+  // Map-appropriate town perimeter trees (pines in river valley, cottonwoods in desert)
   for (const [tx, tz, sc] of [
     [-58, 30, 1.15],
     [-8, 31, 1.05],
     [44, 30, 1.1],
     [-56, -33, 1.0],
     [22, -33, 1.15],
+    [52, 32, 1.05],
+    [-64, 42, 1.2],
   ] as Array<[number, number, number]>) {
-    staticVB.addCentered(tx, 0, tz, 0.85 * sc, 5.2 * sc, 0.85 * sc, 0x564638, 0.05);
-    staticVB.addSphere(tx, 6.6 * sc, tz, 3.1 * sc, 0.85, [0x4c5d3a, 0x596b44, 0x3e4d30, 0x64754d], 0.06);
-    staticVB.addSphere(tx + 1.4 * sc, 5.7 * sc, tz - 1.0 * sc, 2.1 * sc, 0.8, [0x4c5d3a, 0x596b44, 0x3e4d30], 0.06);
+    if (mapId === 'river_valley') {
+      staticVB.addCentered(tx, 0, tz, 0.65 * sc, 5.6 * sc, 0.65 * sc, 0x4b3828, 0.05);
+      for (let tier = 0; tier < 4; tier++) {
+        const y0 = (2.8 + tier * 1.9) * sc;
+        const rad = (2.8 - tier * 0.52) * sc;
+        staticVB.addCylinder(tx, y0, tz, rad, 1.45 * sc, 0.65, [0x243b24, 0x2b462b, 0x1e331e], false);
+      }
+    } else {
+      staticVB.addCentered(tx, 0, tz, 0.85 * sc, 5.2 * sc, 0.85 * sc, 0x564638, 0.05);
+      staticVB.addSphere(tx, 6.6 * sc, tz, 3.1 * sc, 0.85, [0x4c5d3a, 0x596b44, 0x3e4d30, 0x64754d], 0.06);
+      staticVB.addSphere(tx + 1.4 * sc, 5.7 * sc, tz - 1.0 * sc, 2.1 * sc, 0.8, [0x4c5d3a, 0x596b44, 0x3e4d30], 0.06);
+    }
   }
   for (let fx = -78; fx <= 82; fx += 3.8) {
     staticVB.addCentered(fx, 0, -72, 0.24, 1.35, 0.24, 0x6b5642, 0.04);
@@ -628,10 +752,11 @@ export function createTownSystem(): TownSystem {
       const ang = (rand() - 0.5) * 1.25;
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
-      const dx = -ca; // outward = local -X
+      const dx = -ca;
       const dz = sa;
       const spd = lerp(speedMin, speedMax, rand());
       const sx = lerp(sizeMin, sizeMax, rand());
+      const offsetS = tFail + rand() * 0.5;
       debrisList.push({
         origin: new THREE.Vector3(
           (rand() - 0.5) * spread,
@@ -643,15 +768,15 @@ export function createTownSystem(): TownSystem {
         rotSpeed: lerp(3.0, 15.0, rand()),
         scale: new THREE.Vector3(sx, sx * lerp(0.14, 0.6, rand()), sx * lerp(0.45, 1.5, rand())),
         color: new THREE.Color(debrisPalette[Math.floor(rand() * debrisPalette.length)]),
-        spawnTime: arrivalS + tFail + rand() * 0.5,
+        offsetS,
+        spawnTime: arrivalS + offsetS,
         groundY: 0,
       });
     }
   };
-  // Glass shards blow out first, then wood/shingle splinters as roofs and walls fail
-  spawnDebris(240, 3.4, 0.03, 10, 30, 2, 11, 110, 0.14, 0.42);
-  spawnDebris(300, 4.8, 0.35, 12, 42, 3, 16, 120, 0.32, 1.15);
-  spawnDebris(200, 2.2, 1.35, 8, 30, 2, 11, 130, 0.3, 1.0);
+  spawnDebris(260, 3.4, 0.03, 10, 30, 2, 11, 120, 0.14, 0.42);
+  spawnDebris(320, 4.8, 0.35, 12, 42, 3, 16, 130, 0.32, 1.15);
+  spawnDebris(220, 2.2, 1.35, 8, 30, 2, 11, 140, 0.3, 1.0);
 
   const debrisGeo = new THREE.BoxGeometry(1, 1, 1);
   const debrisMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -667,6 +792,15 @@ export function createTownSystem(): TownSystem {
   if (debrisMesh.instanceColor) debrisMesh.instanceColor.needsUpdate = true;
   townRoot.add(debrisMesh);
 
+  const setYield = (yieldKt: number) => {
+    activeYieldKt = yieldKt;
+    arrivalS = getShockArrivalTime(SITES.town.distanceM, activeYieldKt);
+    peakPsi = getPeakOverpressurePsi(SITES.town.distanceM, activeYieldKt);
+    for (let i = 0; i < debrisList.length; i++) {
+      debrisList[i].spawnTime = arrivalS + debrisList[i].offsetS;
+    }
+  };
+
   const _pos = new THREE.Vector3();
   const _quat = new THREE.Quaternion();
   const _scale = new THREE.Vector3();
@@ -675,24 +809,35 @@ export function createTownSystem(): TownSystem {
   const _lit = new THREE.Color();
 
   const update = (blast: BlastState, wallTime: number, dawnProgress: number) => {
+    if (Math.abs(blast.yieldKt - activeYieldKt) > 1e-4) {
+      setYield(blast.yieldKt);
+    }
+
     const t = blast.t;
+    const ablateR = blast.detonated && blast.yieldKt > 30 ? blast.earlyFireballRadius * 1.02 : 0;
     uniforms.uTime.value = t;
     uniforms.uThermalDose.value = blast.thermalDose;
+    uniforms.uAblateRadius.value = ablateR;
+    uniforms.uScorchRadius.value = blast.scorchRadius;
     uniforms.uFireballPos.value.set(0, Math.max(120, blast.capCenterY * 0.9), 0);
     uniforms.uFireballColor.value.setRGB(blast.flashRGB[0], blast.flashRGB[1], blast.flashRGB[2]);
     uniforms.uFlashIntensity.value = blast.flashIntensity;
     uniforms.uVioletGlow.value = blast.violetGlow;
     uniforms.uDawnProgress.value = dawnProgress;
 
-    // Street lamps wink out as the shock front sweeps the town
-    const lampsAlive = t < arrivalS + 0.02;
+    const engulfed = ablateR > SITES.town.distanceM;
+    const lampsAlive = !engulfed && (t < arrivalS + 0.02 || peakPsi < 0.25);
     for (const h of lampHeads) h.visible = lampsAlive;
 
-    // ---- Staged structural damage choreography ----
+    // ---- Staged structural damage choreography gated by live overpressure ----
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
+      if (engulfed) {
+        p.obj.visible = false;
+        continue;
+      }
       const dt = t - (arrivalS + p.tFail);
-      if (dt <= 0) {
+      if (dt <= 0 || peakPsi < p.minPsi) {
         p.obj.visible = true;
         p.obj.position.copy(p.base);
         p.obj.quaternion.copy(p.baseQuat);
@@ -703,18 +848,17 @@ export function createTownSystem(): TownSystem {
         continue;
       }
       p.obj.visible = true;
+      const blastBoost = clamp(Math.sqrt(peakPsi / 1.4), 0.75, 2.8);
       if (p.mode === 'lift') {
-        // Roof/tank assemblies lift, tumble, then fall with ballistic settle
         const f = smoothstep(0, 1.6, dt);
-        const arc = Math.sin(Math.min(f * 1.25, 1) * Math.PI) * p.lift - f * f * 2.6;
+        const arc = Math.sin(Math.min(f * 1.25, 1) * Math.PI) * p.lift * blastBoost - f * f * 2.6;
         p.obj.position.set(
-          p.base.x + p.outX * f * p.dist,
+          p.base.x + p.outX * f * p.dist * blastBoost,
           Math.max(0.35, p.base.y + arc),
-          p.base.z + p.outZ * f * p.dist
+          p.base.z + p.outZ * f * p.dist * blastBoost
         );
         p.obj.quaternion.setFromAxisAngle(p.axis, p.spin * f * 1.9).multiply(p.baseQuat);
       } else if (p.mode === 'topple') {
-        // Chimneys, false fronts, steeple & silos rotate about their base with a small bounce
         const f = smoothstep(0, 1.05, dt);
         const bounce = Math.exp(-dt * 3.6) * Math.sin(dt * 11.0) * 0.075 * smoothstep(0.55, 0.95, dt);
         const ang = f * Math.PI * 0.475 - bounce;
@@ -725,17 +869,15 @@ export function createTownSystem(): TownSystem {
           p.base.z + p.outZ * Math.sin(ang) * p.dist * 0.55
         );
       } else if (p.mode === 'skid') {
-        // Vehicles & boxcars skid outward with a hop and slow roll
         const drag = (1 - Math.exp(-dt * 0.85)) / 0.85;
         const hop = Math.sin(Math.min(dt * 1.6, Math.PI)) * p.lift * Math.exp(-dt * 1.2);
         p.obj.position.set(
-          p.base.x + p.outX * drag * p.dist,
+          p.base.x + p.outX * drag * p.dist * blastBoost,
           p.base.y + hop + Math.abs(Math.sin(dt * 2.1)) * p.lift * 0.32 * Math.exp(-dt * 1.6),
-          p.base.z + p.outZ * drag * p.dist
+          p.base.z + p.outZ * drag * p.dist * blastBoost
         );
         p.obj.quaternion.setFromAxisAngle(p.axis, p.spin * drag * 2.2).multiply(p.baseQuat);
       } else {
-        // sway: poles & light masts whip and partially recover
         const sway = Math.exp(-dt * 2.1) * Math.sin(dt * 7.2) * 0.3;
         p.obj.quaternion.setFromAxisAngle(p.axis, sway).multiply(p.baseQuat);
       }
@@ -751,36 +893,49 @@ export function createTownSystem(): TownSystem {
     debrisMat.color.copy(_lit);
 
     let anyActive = false;
-    for (let i = 0; i < debrisList.length; i++) {
-      const d = debrisList[i];
-      const age = t - d.spawnTime;
-      if (age <= 0 || age > 9.5) {
-        debrisMesh.setMatrixAt(i, zeroMat);
-        continue;
+    if (!engulfed && peakPsi >= 0.25) {
+      const debBoost = clamp(Math.sqrt(peakPsi / 1.4), 0.75, 2.4);
+      for (let i = 0; i < debrisList.length; i++) {
+        const d = debrisList[i];
+        const age = t - d.spawnTime;
+        if (age <= 0 || age > 9.5) {
+          debrisMesh.setMatrixAt(i, zeroMat);
+          continue;
+        }
+        anyActive = true;
+        const dragT = (1 - Math.exp(-age * 0.55)) / 0.55;
+        const px = d.origin.x + d.vel.x * dragT * debBoost;
+        const pz = d.origin.z + d.vel.z * dragT * debBoost;
+        let py = d.origin.y + d.vel.y * age * debBoost - 4.905 * age * age;
+        let spinning = true;
+        if (py < d.groundY + d.scale.y * 0.5) {
+          py = d.groundY + d.scale.y * 0.5;
+          spinning = false;
+        }
+        const fadeOut = 1 - smoothstep(7.5, 9.5, age);
+        _pos.set(px, py, pz);
+        _quat.setFromAxisAngle(spinning ? d.rotAxis : _up, spinning ? d.rotSpeed * age : 1.2);
+        _scale.copy(d.scale).multiplyScalar(fadeOut);
+        _mat.compose(_pos, _quat, _scale);
+        debrisMesh.setMatrixAt(i, _mat);
       }
-      anyActive = true;
-      const dragT = (1 - Math.exp(-age * 0.55)) / 0.55;
-      const px = d.origin.x + d.vel.x * dragT;
-      const pz = d.origin.z + d.vel.z * dragT;
-      let py = d.origin.y + d.vel.y * age - 4.905 * age * age;
-      let spinning = true;
-      if (py < d.groundY + d.scale.y * 0.5) {
-        py = d.groundY + d.scale.y * 0.5;
-        spinning = false;
-      }
-      const fadeOut = 1 - smoothstep(7.5, 9.5, age);
-      _pos.set(px, py, pz);
-      _quat.setFromAxisAngle(spinning ? d.rotAxis : _up, spinning ? d.rotSpeed * age : 1.2);
-      _scale.copy(d.scale).multiplyScalar(fadeOut);
-      _mat.compose(_pos, _quat, _scale);
-      debrisMesh.setMatrixAt(i, _mat);
     }
     debrisMesh.visible = anyActive;
     if (anyActive) debrisMesh.instanceMatrix.needsUpdate = true;
 
-    // Suppress unused wallTime lint in case of future blinkers
     void wallTime;
   };
 
-  return { group, update };
+  const dispose = () => {
+    group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+        obj.geometry.dispose();
+      }
+    });
+    townMat.dispose();
+    lampMat.dispose();
+    debrisMat.dispose();
+  };
+
+  return { group, update, setYield, dispose };
 }
