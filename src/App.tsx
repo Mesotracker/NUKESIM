@@ -1,0 +1,802 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  Crosshair,
+  MapPin,
+  Pause,
+  Play,
+  RotateCcw,
+  UserRound,
+  LogOut,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { HudSnapshot, TrinityEngine } from './sim/engine';
+import { PEOPLE_CATALOG } from './sim/people';
+import {
+  TIME_SCALE_OPTIONS,
+  TIMELINE_TICKS,
+  TimeScaleMode,
+  VANTAGE_POINTS,
+  VantageId,
+  clamp,
+  formatDistance,
+  formatMWTClock,
+  formatTPlus,
+  sliderToTime,
+  timeToSlider,
+} from './sim/physics';
+
+function formatTemp(k: number): string {
+  if (k < 400) return '292 K';
+  if (k >= 10000) return `${(k / 1000).toFixed(1)}k K`;
+  return `${Math.round(k).toLocaleString()} K`;
+}
+
+function formatPsi(psi: number): string {
+  if (psi >= 100) return `${Math.round(psi)} psi`;
+  if (psi >= 10) return `${psi.toFixed(1)} psi`;
+  return `${psi.toFixed(2)} psi`;
+}
+
+function formatScale(s: number): string {
+  if (s < 0.01) return `${s.toFixed(4)}×`;
+  if (s < 0.1) return `${s.toFixed(3)}×`;
+  if (s < 1.0) return `${s.toFixed(2)}×`;
+  if (s >= 10) return `${Math.round(s)}×`;
+  return `${s.toFixed(1)}×`;
+}
+
+const PIN_TO_VANTAGE: Record<string, VantageId> = {
+  gz: 'tower',
+  jumbo: 'jumbo',
+  sheds: 'sheds',
+  town: 'town',
+  ranch: 'ranch',
+  s10000: 's10000',
+  oscura: 'aerial',
+};
+
+const PEOPLE_SITES = Array.from(new Set(PEOPLE_CATALOG.map((person) => person.site)));
+
+const INITIAL_HUD: HudSnapshot = {
+  t: -3.0,
+  playing: false,
+  timeScaleMode: 'auto',
+  effectiveTimeScale: 1,
+  vantageId: 'auto',
+  autoTrackEngaged: true,
+  phaseLabel: 'TERMINAL COUNTDOWN',
+  phaseCode: 'ARMED',
+  detonated: false,
+  fireballRadiusM: 0,
+  temperatureK: 292,
+  shockRadiusM: 0,
+  shockMach: 1,
+  cloudTopM: 0,
+  cameraDistM: 128,
+  cameraArrivalS: 0.025,
+  cameraPeakPsi: 420,
+  shockHitCamera: false,
+  shockImpactFlash: 0,
+  cameraInsideFireball: false,
+  possessedId: null,
+  possessedName: null,
+  possessedSite: null,
+  hoveredPerson: null,
+  muted: false,
+  pins: [],
+};
+
+export function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<TrinityEngine | null>(null);
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [showPins, setShowPins] = useState(true);
+  const [showData, setShowData] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [showHint, setShowHint] = useState(true);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [showPeople, setShowPeople] = useState(false);
+  const peopleMenuRef = useRef<HTMLDivElement | null>(null);
+  const simTimeRef = useRef(-3.0);
+  simTimeRef.current = hud.t;
+
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+
+    const engine = new TrinityEngine(
+      el,
+      (snap) => setHud(snap),
+      () => setShowHint(false)
+    );
+    engineRef.current = engine;
+
+    const hintTimer = window.setTimeout(() => setShowHint(false), 6200);
+
+    return () => {
+      window.clearTimeout(hintTimer);
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const handleTogglePlay = useCallback(() => {
+    engineRef.current?.togglePlay();
+  }, []);
+
+  const handleReset = useCallback(() => {
+    engineRef.current?.reset();
+  }, []);
+
+  const handleVantage = useCallback((id: VantageId) => {
+    setShowPeople(false);
+    engineRef.current?.setVantage(id);
+  }, []);
+
+  const handlePossess = useCallback((id: string) => {
+    setShowPeople(false);
+    engineRef.current?.possessPerson(id);
+  }, []);
+
+  const handleRelease = useCallback(() => {
+    setShowPeople(false);
+    engineRef.current?.releasePerson();
+  }, []);
+
+  const handleTimeScale = useCallback((mode: TimeScaleMode) => {
+    engineRef.current?.setTimeScaleMode(mode);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    engineRef.current?.toggleMute();
+  }, []);
+
+  const handleScrub = useCallback((u: number) => {
+    engineRef.current?.setTime(sliderToTime(u));
+  }, []);
+
+  useEffect(() => {
+    if (!showPeople) return;
+    const onOutside = (event: PointerEvent) => {
+      if (peopleMenuRef.current && !peopleMenuRef.current.contains(event.target as Node)) {
+        setShowPeople(false);
+      }
+    };
+    window.addEventListener('pointerdown', onOutside);
+    return () => window.removeEventListener('pointerdown', onOutside);
+  }, [showPeople]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        if (e.code !== 'Space') return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        engineRef.current?.togglePlay();
+      } else if (e.key === 'Escape') {
+        setShowPeople(false);
+      } else if (e.key === 'p' || e.key === 'P') {
+        setShowPeople((v) => !v);
+      } else if (e.key === 'f' || e.key === 'F') {
+        if (!engineRef.current?.isPossessing()) engineRef.current?.possessNearestPerson();
+      } else if (e.key === 'r' || e.key === 'R') {
+        engineRef.current?.reset();
+      } else if (e.key === 'm' || e.key === 'M') {
+        engineRef.current?.toggleMute();
+      } else if (e.key === 'l' || e.key === 'L') {
+        setShowPins((v) => !v);
+      } else if (e.key === 'd' || e.key === 'D') {
+        setShowData((v) => !v);
+      } else if (e.key >= '1' && e.key <= '8') {
+        const vp = VANTAGE_POINTS[parseInt(e.key, 10) - 1];
+        if (vp) engineRef.current?.setVantage(vp.id);
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        if (engineRef.current?.isPossessing()) return;
+        e.preventDefault();
+        const curU = timeToSlider(simTimeRef.current);
+        const step = e.shiftKey ? 0.04 : 0.012;
+        const nextU = clamp(curU + (e.key === 'ArrowRight' ? step : -step), 0, 1);
+        engineRef.current?.setTime(sliderToTime(nextU));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const sliderVal = timeToSlider(hud.t);
+  const zeroPos = timeToSlider(0) * 100;
+  const shockMarkerPos =
+    hud.cameraArrivalS <= 180 ? timeToSlider(hud.cameraArrivalS) * 100 : null;
+  const shockEta = Math.max(0, hud.cameraArrivalS - hud.t);
+  const isPreZeroPaused = !hud.playing && hud.t <= 0;
+
+  // Phase badge styling
+  const phaseTone = !hud.detonated
+    ? 'text-amber-300 border-amber-400/35 bg-amber-500/10'
+    : hud.t < 0.035
+    ? 'text-sky-200 border-sky-300/45 bg-sky-400/15'
+    : hud.t < 2.6
+    ? 'text-orange-200 border-orange-400/45 bg-orange-500/15'
+    : hud.t < 28
+    ? 'text-amber-200 border-amber-300/35 bg-amber-400/10'
+    : 'text-stone-200 border-white/20 bg-white/10';
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#080b12]">
+      {/* Full-bleed 3D WebGL Canvas */}
+      <div
+        ref={mountRef}
+        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+      />
+
+      {/* Whisper-subtle Fastax Optical Viewfinder Corner Brackets */}
+      <div className="pointer-events-none fixed inset-3 sm:inset-4 z-10">
+        <div className="absolute top-0 left-0 w-4 h-4 border-t border-l border-white/20" />
+        <div className="absolute top-0 right-0 w-4 h-4 border-t border-r border-white/20" />
+        <div className="absolute bottom-0 left-0 w-4 h-4 border-b border-l border-white/20" />
+        <div className="absolute bottom-0 right-0 w-4 h-4 border-b border-r border-white/20" />
+      </div>
+
+      {/* 3D-Projected Landmark Distance Pins */}
+      {showPins && !hud.possessedId && (
+        <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
+          {hud.pins.map((pin) => {
+            if (!pin.visible) return null;
+            const dotColor =
+              pin.status === 'vaporized'
+                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                : pin.status === 'hit'
+                ? 'bg-orange-400 shadow-[0_0_8px_rgba(251,146,60,0.9)]'
+                : pin.status === 'landmark'
+                ? 'bg-stone-300/70'
+                : 'bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.8)]';
+            const targetVantage = PIN_TO_VANTAGE[pin.id];
+            return (
+              <button
+                key={pin.id}
+                type="button"
+                onClick={() => targetVantage && handleVantage(targetVantage)}
+                style={{
+                  left: `${pin.x}%`,
+                  top: `${pin.y}%`,
+                  opacity: pin.opacity * (isScrubbing ? 0.55 : 0.92),
+                  transform: 'translate(-50%, -100%)',
+                }}
+                className="pointer-events-auto absolute flex flex-col items-center group transition-opacity duration-150 focus:outline-none"
+              >
+                <div className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-black/50 backdrop-blur-sm border border-white/12 group-hover:border-amber-300/55 group-hover:bg-black/75 transition-colors">
+                  <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
+                  <span className="font-mono-tech text-[10px] font-medium tracking-wider text-stone-100 whitespace-nowrap">
+                    {pin.label}
+                  </span>
+                  <span className="font-mono-tech text-[9px] text-stone-400 whitespace-nowrap">
+                    {pin.sublabel}
+                  </span>
+                </div>
+                <div className="w-px h-3 bg-gradient-to-b from-white/35 to-transparent" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* A single contextual hover label, instead of permanently labeling every resident. */}
+      {hud.hoveredPerson && !hud.possessedId && (
+        <div
+          className="pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-full rounded-md border border-amber-300/35 bg-[#10141b]/90 px-2.5 py-1.5 text-center backdrop-blur-sm"
+          style={{ left: `${hud.hoveredPerson.x}%`, top: `${hud.hoveredPerson.y - 2}%` }}
+        >
+          <div className="text-[11px] font-medium text-stone-100">{hud.hoveredPerson.name}</div>
+          <div className="font-mono-tech text-[9px] tracking-wide text-amber-200">CLICK TO POSSESS</div>
+        </div>
+      )}
+
+      {hud.possessedId && (
+        <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 h-3 w-3 -translate-x-1/2 -translate-y-1/2">
+          <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-stone-100/70 shadow-[0_0_5px_rgba(255,255,255,0.55)]" />
+          <span className="absolute left-1/2 top-0 h-[3px] w-px -translate-x-1/2 bg-stone-100/35" />
+          <span className="absolute left-1/2 bottom-0 h-[3px] w-px -translate-x-1/2 bg-stone-100/35" />
+        </div>
+      )}
+
+      {/* Top-Left Compact Mission Header & Precision Clock */}
+      <div className="fixed top-4 left-4 sm:top-5 sm:left-5 z-20 flex flex-col gap-1.5 pointer-events-none">
+        <div className="hud-glass rounded-lg px-3.5 py-2.5 pointer-events-auto">
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="text-sm sm:text-base font-semibold tracking-[0.22em] text-stone-50">
+              TRINITY
+            </h1>
+            <span className="font-mono-tech text-[10px] tracking-[0.14em] text-stone-400">
+              16 JUL 1945 · 21.0 KT
+            </span>
+          </div>
+
+          <div className="mt-1 flex items-center gap-2.5 flex-wrap">
+            <span className="font-mono-tech text-lg sm:text-xl font-semibold tracking-tight text-amber-200 leading-none">
+              {formatTPlus(hud.t)}
+            </span>
+            <span
+              className={`font-mono-tech text-[9px] font-medium tracking-[0.14em] px-1.5 py-0.5 rounded border uppercase ${phaseTone}`}
+            >
+              {hud.phaseCode}
+            </span>
+          </div>
+
+          <div className="mt-1 flex items-center gap-2 font-mono-tech text-[10px] text-stone-400 tracking-wide">
+            <span>{formatMWTClock(hud.t)}</span>
+            <span className="text-stone-600 hidden sm:inline">·</span>
+            <span className="hidden sm:inline text-stone-400/90">{hud.phaseLabel}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Top-Right Compact Controls & Collapsible Physics Telemetry */}
+      <div ref={peopleMenuRef} className="fixed top-[106px] right-4 sm:top-5 sm:right-5 z-20 flex flex-col items-end gap-2">
+        <div className="hud-glass relative rounded-lg p-1 flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowPeople((v) => !v)}
+            title="Choose a resident's eye-level view (P or F for nearest)"
+            aria-expanded={showPeople}
+            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer ${
+              showPeople || hud.possessedId
+                ? 'border-amber-300/35 bg-amber-400/18 text-amber-200'
+                : 'border-transparent text-stone-300 hover:bg-white/8 hover:text-stone-100'
+            }`}
+          >
+            <UserRound className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">PEOPLE</span>
+          </button>
+          {hud.possessedId && (
+            <button
+              type="button"
+              onClick={handleRelease}
+              title="Exit person's POV (Esc)"
+              className="flex items-center gap-1 rounded-md border border-amber-300/40 bg-amber-400/12 px-2 py-1.5 font-mono-tech text-[10px] text-amber-200 transition-colors hover:bg-amber-400/25 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">EXIT POV</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowData((v) => !v)}
+            title="Toggle telemetry (D)"
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer ${
+              showData
+                ? 'bg-amber-400/18 text-amber-200 border border-amber-300/35'
+                : 'text-stone-300 hover:bg-white/8 border border-transparent'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">DATA</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPins((v) => !v)}
+            title="Toggle site labels (L)"
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer ${
+              showPins
+                ? 'bg-white/14 text-stone-100 border border-white/20'
+                : 'text-stone-400 hover:bg-white/8 border border-transparent'
+            }`}
+          >
+            <MapPin className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">PINS</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            title="Toggle audio (M)"
+            className="p-1.5 rounded-md text-stone-300 hover:text-stone-50 hover:bg-white/8 transition-colors cursor-pointer"
+          >
+            {hud.muted ? <VolumeX className="w-3.5 h-3.5 text-stone-500" /> : <Volume2 className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            title="Reset to T − 3.0 s (R)"
+            className="p-1.5 rounded-md text-stone-300 hover:text-amber-200 hover:bg-white/8 transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
+          {showPeople && (
+            <div
+              role="menu"
+              aria-label="Choose a person to possess"
+              className="hud-glass absolute top-[calc(100%+8px)] right-0 z-30 w-60 sm:w-64 overflow-y-auto no-scrollbar rounded-lg p-2 shadow-2xl"
+              style={{ maxHeight: 'min(48vh, 380px)' }}
+            >
+              <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                <span className="font-mono-tech text-[10px] tracking-[0.12em] text-stone-200">CHOOSE A VIEWPOINT</span>
+                <span className="font-mono-tech text-[9px] text-stone-500">{PEOPLE_CATALOG.length} WALKERS</span>
+              </div>
+              {PEOPLE_SITES.map((site) => (
+                <div key={site} className="mt-1">
+                  <div className="border-t border-white/10 px-2 pt-2 pb-1 font-mono-tech text-[9px] tracking-[0.11em] text-amber-200/85 uppercase">
+                    {site}
+                  </div>
+                  {PEOPLE_CATALOG.filter((person) => person.site === site).map((person) => (
+                    <button
+                      key={person.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handlePossess(person.id)}
+                      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
+                        hud.possessedId === person.id
+                          ? 'bg-amber-400/20 text-amber-100'
+                          : 'text-stone-300 hover:bg-white/9 hover:text-white'
+                      }`}
+                    >
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300/65" />
+                      {person.name}
+                    </button>
+                  ))}
+                </div>
+              ))}
+              <div className="border-t border-white/10 px-2 pt-2 pb-0.5 font-mono-tech text-[9px] leading-relaxed text-stone-500">
+                CLICK A WALKER IN THE WORLD OR PRESS F FOR NEAREST
+              </div>
+            </div>
+          )}
+        </div>
+
+        {showData && !showPeople && (
+          <div className="hud-glass rounded-lg px-3 py-2.5 w-52 sm:w-56 font-mono-tech text-[10px] space-y-1.5">
+            <TelemetryRow
+              label="FIREBALL R"
+              value={hud.detonated ? formatDistance(hud.fireballRadiusM) : '—'}
+              accent={hud.detonated && hud.t < 2}
+            />
+            <TelemetryRow
+              label="APPARENT T"
+              value={formatTemp(hud.temperatureK)}
+              accent={hud.temperatureK > 3000}
+            />
+            <TelemetryRow
+              label="SHOCK R"
+              value={
+                hud.detonated
+                  ? `${formatDistance(hud.shockRadiusM)} · M${hud.shockMach.toFixed(hud.shockMach >= 10 ? 0 : 2)}`
+                  : '—'
+              }
+            />
+            <TelemetryRow
+              label="CLOUD TOP"
+              value={hud.detonated ? formatDistance(hud.cloudTopM) : '30 m (tower)'}
+            />
+            <div className="h-px bg-white/10 my-1" />
+            <TelemetryRow label="CAM RANGE" value={formatDistance(hud.cameraDistM)} />
+            <TelemetryRow label="PEAK ΔP" value={formatPsi(hud.cameraPeakPsi)} />
+            <TelemetryRow
+              label="SHOCK ETA"
+              value={
+                !hud.detonated
+                  ? `T+${hud.cameraArrivalS.toFixed(hud.cameraArrivalS < 1 ? 3 : 2)}s`
+                  : hud.shockHitCamera
+                  ? 'ARRIVED'
+                  : `−${shockEta.toFixed(shockEta < 1 ? 2 : 1)} s`
+              }
+              highlight={
+                hud.shockHitCamera
+                  ? 'text-orange-300 font-semibold'
+                  : hud.detonated
+                  ? 'text-sky-300'
+                  : 'text-stone-300'
+              }
+            />
+          </div>
+        )}
+      </div>
+
+      {hud.possessedId && (
+        <div className="fixed bottom-[164px] left-4 z-20 grid grid-cols-3 gap-1.5 sm:hidden">
+          {[
+            { code: 'KeyW', label: 'W', col: 'col-start-2' },
+            { code: 'KeyA', label: 'A', col: 'col-start-1' },
+            { code: 'KeyS', label: 'S', col: '' },
+            { code: 'KeyD', label: 'D', col: '' },
+          ].map((key) => (
+            <button
+              key={key.code}
+              type="button"
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                engineRef.current?.setMovementInput(key.code, true);
+              }}
+              onPointerUp={() => engineRef.current?.setMovementInput(key.code, false)}
+              onPointerCancel={() => engineRef.current?.setMovementInput(key.code, false)}
+              onLostPointerCapture={() => engineRef.current?.setMovementInput(key.code, false)}
+              style={{ touchAction: 'none' }}
+              className={`hud-glass flex h-9 w-9 items-center justify-center rounded-md font-mono-tech text-[11px] text-amber-100 active:bg-amber-400/25 ${key.col}`}
+            >
+              {key.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Bottom-Center Dock: Status Pills + Vantage Selector + Timeline */}
+      <div className="fixed bottom-3.5 sm:bottom-5 left-1/2 -translate-x-1/2 z-20 w-[calc(100%-24px)] max-w-[920px] flex flex-col items-center gap-2 pointer-events-none">
+        {/* Contextual Transient Status Pills */}
+        <div className="flex items-center justify-center gap-2 flex-wrap min-h-[24px]">
+          {hud.shockImpactFlash > 0.08 && (
+            <div className="hud-glass-subtle px-2.5 py-1 rounded-full border-orange-400/55 bg-orange-500/20 font-mono-tech text-[10px] tracking-[0.14em] text-orange-200 font-medium">
+              SHOCKWAVE IMPACT · {formatPsi(hud.cameraPeakPsi).toUpperCase()}
+            </div>
+          )}
+
+          {hud.detonated &&
+            !hud.shockHitCamera &&
+            hud.cameraDistM > 320 &&
+            hud.shockImpactFlash <= 0.08 && (
+              <div className="hud-glass-subtle px-2.5 py-1 rounded-full border-sky-300/30 font-mono-tech text-[10px] tracking-[0.12em] text-sky-200/95">
+                SILENT FLASH · SHOCKWAVE IN {shockEta.toFixed(1)} s
+              </div>
+            )}
+
+          {hud.cameraInsideFireball && (
+            <button
+              type="button"
+              onClick={() => handleVantage('auto')}
+              className="pointer-events-auto hud-glass-subtle px-2.5 py-1 rounded-full border-amber-300/45 bg-amber-500/15 font-mono-tech text-[10px] tracking-[0.1em] text-amber-200 hover:bg-amber-500/25 transition-colors cursor-pointer"
+            >
+              INSIDE FIREBALL · SWITCH TO AUTO-TRACK
+            </button>
+          )}
+
+          {hud.vantageId === 'auto' && !hud.autoTrackEngaged && (
+            !hud.possessedId &&
+            <button
+              type="button"
+              onClick={() => handleVantage('auto')}
+              className="pointer-events-auto hud-glass-subtle flex items-center gap-1.5 px-2.5 py-1 rounded-full border-white/15 font-mono-tech text-[10px] tracking-[0.1em] text-stone-300 hover:text-amber-200 hover:border-amber-300/40 transition-colors cursor-pointer"
+            >
+              <Crosshair className="w-3 h-3" />
+              FREE ORBIT · RE-LOCK TRACK
+            </button>
+          )}
+
+          {hud.possessedId && (
+            <div className="hud-glass-subtle flex items-center gap-2 rounded-full border-amber-300/30 px-3 py-1 font-mono-tech text-[10px] tracking-wide text-stone-200">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-300 shadow-[0_0_6px_rgba(252,211,77,0.7)]" />
+              <span className="text-amber-200">POV: {hud.possessedName?.toUpperCase()}</span>
+              <span className="hidden sm:inline text-stone-500">/</span>
+              <span className="hidden sm:inline text-stone-400">{hud.possessedSite} · WASD walk · Drag to look · Shift run · Esc exit</span>
+              <span className="sm:hidden text-stone-400">Drag look · Esc exit</span>
+            </div>
+          )}
+
+          {showHint && !hud.detonated && !hud.possessedId && (
+            <div className="hud-glass-subtle px-3 py-1 rounded-full font-mono-tech text-[10px] tracking-wide text-stone-300/85 transition-opacity duration-700">
+              Drag to orbit · Space to detonate · 1-8 cameras · P for people · Click walker for POV
+            </div>
+          )}
+        </div>
+
+        {/* Row 1: Historical Vantage Point Chips */}
+        <div className="pointer-events-auto hud-glass rounded-lg p-1 flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar">
+          {VANTAGE_POINTS.map((vp) => {
+            const active = !hud.possessedId && hud.vantageId === vp.id;
+            return (
+              <button
+                key={vp.id}
+                type="button"
+                onClick={() => handleVantage(vp.id)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md whitespace-nowrap transition-all cursor-pointer border ${
+                  active
+                    ? 'bg-amber-400/18 border-amber-300/45 text-amber-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                    : 'bg-transparent border-transparent text-stone-300 hover:text-stone-50 hover:bg-white/7'
+                }`}
+              >
+                <span
+                  className={`font-mono-tech text-[9px] px-1 rounded ${
+                    active ? 'bg-amber-300/25 text-amber-200' : 'bg-white/8 text-stone-500'
+                  }`}
+                >
+                  {vp.key}
+                </span>
+                <span className="text-[11px] sm:text-xs font-medium tracking-wide">{vp.label}</span>
+                <span className="font-mono-tech text-[9px] text-stone-400 hidden md:inline">
+                  {vp.sublabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Row 2: Transport + Piecewise-Log Timeline + Time-Scale */}
+        <div className="pointer-events-auto hud-glass rounded-xl px-3 py-2.5 w-full flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3.5">
+          {/* Play / Detonate / Pause */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleTogglePlay}
+              className={`flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg font-mono-tech text-[11px] font-semibold tracking-[0.12em] transition-all cursor-pointer border ${
+                isPreZeroPaused
+                  ? 'bg-amber-500/90 hover:bg-amber-400 text-stone-950 border-amber-200/70 animate-detonate'
+                  : hud.playing
+                  ? 'bg-white/14 hover:bg-white/20 text-stone-100 border-white/25'
+                  : 'bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border-amber-300/45'
+              }`}
+            >
+              {hud.playing ? (
+                <>
+                  <Pause className="w-3.5 h-3.5 fill-current" />
+                  <span>PAUSE</span>
+                </>
+              ) : isPreZeroPaused ? (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>DETONATE</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>PLAY</span>
+                </>
+              )}
+            </button>
+
+            {/* Mobile compact time-scale selector */}
+            <div className="flex sm:hidden items-center ml-auto gap-0.5 bg-white/5 rounded-md p-0.5 border border-white/10">
+              {(['auto', '0.02', '1', '5'] as TimeScaleMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleTimeScale(m)}
+                  className={`px-2 py-1 rounded font-mono-tech text-[10px] ${
+                    hud.timeScaleMode === m
+                      ? 'bg-amber-400/25 text-amber-200'
+                      : 'text-stone-400'
+                  }`}
+                >
+                  {m === 'auto' ? 'AUTO' : `${m}×`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Piecewise-Logarithmic Timeline Scrubber */}
+          <div className="flex-1 flex flex-col justify-center min-w-0 pt-0.5">
+            <div className="relative h-5 flex items-center">
+              {/* Base track */}
+              <div className="absolute inset-x-0 h-[3px] rounded-full bg-white/14 overflow-hidden">
+                {/* Pre-zero segment subtle tint */}
+                <div
+                  className="absolute top-0 bottom-0 left-0 bg-white/12"
+                  style={{ width: `${zeroPos}%` }}
+                />
+                {/* Filled progress */}
+                <div
+                  className="absolute top-0 bottom-0 left-0 bg-gradient-to-r from-amber-500/80 via-amber-300 to-orange-300"
+                  style={{ width: `${sliderVal * 100}%` }}
+                />
+              </div>
+
+              {/* T = 0 detonation hairline */}
+              <div
+                className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-[1.5px] h-3 bg-white/75 rounded-full"
+                style={{ left: `${zeroPos}%` }}
+              />
+
+              {/* Current vantage point shockwave arrival marker */}
+              {shockMarkerPos !== null && hud.cameraDistM > 50 && (
+                <div
+                  title={`Shockwave arrives at camera: T+${hud.cameraArrivalS.toFixed(2)}s`}
+                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rotate-45 bg-sky-300 border border-stone-950 shadow-[0_0_8px_rgba(125,211,252,0.9)]"
+                  style={{ left: `${shockMarkerPos}%` }}
+                />
+              )}
+
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.0002}
+                value={sliderVal}
+                aria-label="Simulation time scrubber (logarithmic)"
+                onMouseDown={() => setIsScrubbing(true)}
+                onMouseUp={() => setIsScrubbing(false)}
+                onTouchStart={() => setIsScrubbing(true)}
+                onTouchEnd={() => setIsScrubbing(false)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                  handleScrub(parseFloat(e.target.value))
+                }
+                className="trinity-slider relative z-10 w-full h-5"
+              />
+            </div>
+
+            {/* Clickable logarithmic milestone ticks */}
+            <div className="relative h-3.5 mt-0.5 select-none">
+              {TIMELINE_TICKS.map((tick) => (
+                <button
+                  key={tick.label}
+                  type="button"
+                  onClick={() => engineRef.current?.setTime(tick.time)}
+                  style={{
+                    left: `${tick.pos * 100}%`,
+                    transform:
+                      tick.pos === 0
+                        ? 'translateX(0%)'
+                        : tick.pos === 1
+                        ? 'translateX(-100%)'
+                        : 'translateX(-50%)',
+                  }}
+                  className={`absolute top-0 font-mono-tech text-[9px] leading-none transition-colors cursor-pointer hover:text-amber-200 ${
+                    tick.major ? 'text-stone-300 font-medium' : 'text-stone-500 hidden sm:inline'
+                  }`}
+                >
+                  {tick.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Desktop Time-Scale Selector */}
+          <div className="hidden sm:flex items-center gap-0.5 shrink-0 bg-white/[0.04] rounded-lg p-0.5 border border-white/10">
+            {TIME_SCALE_OPTIONS.map((opt) => {
+              const active = hud.timeScaleMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleTimeScale(opt.id)}
+                  title={
+                    opt.id === 'auto'
+                      ? 'Adaptive time scale: stretches Fastax milliseconds, then runs real-time'
+                      : `Run at ${opt.label} wall-clock time`
+                  }
+                  className={`px-2 py-1.5 rounded-md font-mono-tech text-[10px] tracking-tight transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-amber-400/22 text-amber-200 border border-amber-300/35'
+                      : 'text-stone-400 hover:text-stone-100 hover:bg-white/6 border border-transparent'
+                  }`}
+                >
+                  {opt.id === 'auto' && active && hud.detonated
+                    ? `AUTO ${formatScale(hud.effectiveTimeScale)}`
+                    : opt.id === '1'
+                    ? '1×'
+                    : opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TelemetryRow({
+  label,
+  value,
+  accent,
+  highlight,
+}: {
+  label: string;
+  value: string;
+  accent?: boolean;
+  highlight?: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 leading-tight">
+      <span className="text-stone-500 tracking-[0.1em]">{label}</span>
+      <span
+        className={
+          highlight ?? (accent ? 'text-amber-200 font-medium' : 'text-stone-200')
+        }
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
+
+export default App;

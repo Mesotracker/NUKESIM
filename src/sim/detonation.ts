@@ -1,0 +1,953 @@
+import * as THREE from 'three';
+import { BURST_HEIGHT_M, BlastState, SITES, clamp, mulberry32, smoothstep } from './physics';
+import { getTerrainHeight } from './terrain';
+import type { StructuresSystem } from './structures';
+
+const CLOUD_VERT = /* glsl */ `
+  attribute vec4 aSeed; // x, y, z, w in [0, 1]
+  attribute float aRole; // 0 cap, 1 core, 2 stem, 3 baseSurge/dust, 4 collar, 5 wilson
+
+  uniform float uTime;
+  uniform float uCapRadius;
+  uniform float uCapHeight;
+  uniform float uCapCenterY;
+  uniform float uEarlyRadius;
+  uniform float uTorusMorph;
+  uniform float uAnvilFactor;
+  uniform float uVortexAngle;
+  uniform float uStemFactor;
+  uniform float uStemRadiusBase;
+  uniform float uStemRadiusWaist;
+  uniform float uStemTopY;
+  uniform float uStemRise;
+  uniform float uBaseSurgeRadius;
+  uniform float uBaseSurgeHeight;
+  uniform float uBaseSurgeAlpha;
+  uniform float uShockRadius;
+  uniform float uShockAlpha;
+  uniform float uCollarFactor;
+  uniform float uWilsonAlpha;
+  uniform float uWilsonRadius;
+
+  uniform float uTemperatureK;
+  uniform float uCoreHeat;
+  uniform float uBlisterMottle;
+  uniform float uVioletGlow;
+  uniform float uDawnProgress;
+  uniform vec3 uFlashColor;
+
+  varying vec3 vColor;
+  varying vec3 vEmissive;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  varying float vDist;
+  varying float vAO;
+  varying float vRole;
+
+  const float PI = 3.14159265;
+  const float TAU = 6.28318530;
+
+  // Fast crisp deterministic 3D pseudo-noise using layered trigonometric interference (blistery & cauliflower-like)
+  float fbm3(vec3 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 3; i++) {
+      v += a * (
+        sin(p.x) * cos(p.y * 1.13 + p.z * 0.71) +
+        sin(p.y * 1.27 - p.x * 0.63) * cos(p.z * 0.97)
+      ) * 0.5;
+      p = p * 2.07 + vec3(1.7, -2.3, 3.1);
+      a *= 0.48;
+    }
+    return v;
+  }
+
+  // Approximate blackbody RGB in GLSL
+  vec3 blackbody(float heat) {
+    // heat in [0..1.5]
+    vec3 cDark = vec3(0.24, 0.05, 0.02);
+    vec3 cRed = vec3(0.95, 0.16, 0.03);
+    vec3 cOrg = vec3(1.0, 0.54, 0.12);
+    vec3 cGold = vec3(1.0, 0.89, 0.56);
+    vec3 cWhite = vec3(1.25, 1.22, 1.18);
+    vec3 cBlue = vec3(0.92, 1.08, 1.45);
+    vec3 c = mix(cDark, cRed, smoothstep(0.0, 0.25, heat));
+    c = mix(c, cOrg, smoothstep(0.22, 0.52, heat));
+    c = mix(c, cGold, smoothstep(0.48, 0.78, heat));
+    c = mix(c, cWhite, smoothstep(0.75, 1.08, heat));
+    c = mix(c, cBlue, smoothstep(1.08, 1.48, heat));
+    return c;
+  }
+
+  void main() {
+    vNormal = normal;
+    vRole = aRole;
+    vec3 center = vec3(0.0, -99999.0, 0.0);
+    float size = 0.0;
+    vec3 albedo = vec3(0.6);
+    vec3 emissive = vec3(0.0);
+    float ao = 1.0;
+
+    float az = aSeed.x * TAU;
+    float ca = cos(az);
+    float sa = sin(az);
+    vec3 radDir = vec3(ca, 0.0, sa);
+
+    if (uTime <= 0.00001) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+
+    // ---- ROLE 0: FIREBALL DOME -> TOROIDAL MUSHROOM CAP ----
+    if (aRole < 0.5) {
+      // Early blistered hemisphere / truncated sphere distribution
+      float cosPhi = mix(-0.88, 1.0, aSeed.y);
+      float sinPhi = sqrt(max(0.0, 1.0 - cosPhi * cosPhi));
+      vec3 sphDir = vec3(ca * sinPhi, cosPhi, sa * sinPhi);
+
+      // Bold cauliflower / Brixner blister lobe displacement
+      float lobe = fbm3(sphDir * 3.8 + vec3(0.0, -uVortexAngle * 0.45, 0.0));
+      float fineLobe = fbm3(sphDir * 8.4 + vec3(2.1, uVortexAngle * 0.85, -1.4));
+      float rShell = mix(0.72, 1.08, pow(max(0.0001, aSeed.z), 0.55));
+      float blister = 1.0 + lobe * 0.17 + fineLobe * 0.075;
+
+      vec3 posEarly = sphDir * uCapRadius * rShell * blister;
+      posEarly.y *= 0.86;
+      posEarly.y += uCapCenterY;
+      // Flatten underside cleanly against desert floor with outward splash lip
+      if (posEarly.y < uCapRadius * 0.08) {
+        float push = max(0.0, (uCapRadius * 0.08 - posEarly.y) / max(1.0, uCapRadius));
+        posEarly.xz *= (1.0 + push * 0.36);
+        posEarly.y = max(posEarly.y, uCapRadius * 0.04 * aSeed.w);
+      }
+
+      // Late rolling toroidal mushroom vortex
+      float polSpeed = 0.72 + 0.52 * aSeed.w;
+      float theta = aSeed.y * TAU - uVortexAngle * polSpeed; // rolls UP inside, OUT on top, DOWN outside
+      float majorR = uCapRadius * mix(0.46, 0.64, uAnvilFactor);
+      float minorR = uCapRadius * mix(0.42, 0.34, uAnvilFactor);
+
+      // Volumetric tube fill: concentrate toward cauliflower outer lobes while filling crown dome
+      float tubeFill = mix(0.28, 1.12, pow(max(0.0001, aSeed.z), 0.48));
+      vec3 torusSample = vec3(ca * (1.2 + cos(theta)), sin(theta) * 1.4, sa * (1.2 + cos(theta)));
+      float tLobe = fbm3(torusSample * 2.9 + vec3(0.0, -uVortexAngle * 0.25, 0.0));
+      float tFine = fbm3(torusSample * 6.8 + vec3(aSeed.w * 4.0, uVortexAngle * 0.5, 0.0));
+      float disp = 1.0 + tLobe * 0.32 + tFine * 0.14;
+
+      // Slight domed crown bulge across center top so the mushroom cap isn't a hollow donut
+      float crownFill = step(0.84, aSeed.w);
+      float rHoriz = mix(majorR + cos(theta) * minorR * tubeFill * disp, uCapRadius * 0.48 * sqrt(aSeed.z), crownFill);
+      float yOff = mix(
+        sin(theta) * minorR * tubeFill * disp * mix(0.84, 0.56, uAnvilFactor),
+        minorR * (0.45 + 0.58 * aSeed.y + tLobe * 0.25) * mix(0.95, 0.62, uAnvilFactor),
+        crownFill
+      );
+      vec3 posTorus = vec3(ca * rHoriz, uCapCenterY + yOff, sa * rHoriz);
+
+      center = mix(posEarly, posTorus, uTorusMorph);
+      center.x += smoothstep(1400.0, 8500.0, center.y) * 280.0;
+      center.y = max(center.y, 1.5);
+
+      // Proportional crisp microvoxel sizing
+      float baseSize = uCapRadius * mix(0.055, 0.138, aSeed.w * 0.65 + (1.0 - aSeed.z) * 0.35);
+      // Slight shrink near bottom outer edge for crisp ragged silhouette
+      size = baseSize * mix(1.0, 0.78, smoothstep(0.65, 1.05, aSeed.z) * aSeed.x);
+
+      // ---- Rich Thermal & Smoke Coloration ----
+      float outerFactor = clamp(aSeed.z, 0.0, 1.0);
+      float heightNorm = clamp((center.y - (uCapCenterY - uCapHeight)) / max(1.0, uCapHeight * 2.1), 0.0, 1.0);
+      float crevice = clamp(0.5 - lobe * 0.85 - fineLobe * 0.55 - tLobe * 0.75 * uTorusMorph, 0.0, 1.0);
+      ao = mix(0.42, 1.18, clamp(outerFactor * 0.65 + (1.0 - crevice) * 0.45 + heightNorm * 0.25, 0.0, 1.0));
+
+      // Mature smoke palette (dawn-lit cream/ivory top, dusty apricot mid, slate-umber belly)
+      float sunHigh = smoothstep(2200.0, 7200.0, center.y);
+      vec3 smokeBelly = vec3(0.24, 0.20, 0.19);
+      vec3 smokeMid = mix(vec3(0.54, 0.46, 0.42), vec3(0.76, 0.66, 0.59), sunHigh);
+      vec3 smokeTop = mix(vec3(0.78, 0.73, 0.69), vec3(0.98, 0.87, 0.78), sunHigh * (0.4 + 0.6 * uDawnProgress));
+      // Warm peach glow on eastern (+X) flank catching early sunrise
+      float eastness = clamp(ca * 0.5 + 0.5, 0.0, 1.0);
+      smokeTop = mix(smokeTop * vec3(0.86, 0.90, 0.98), smokeTop * vec3(1.06, 0.93, 0.84), eastness);
+
+      vec3 smokeCol = mix(smokeBelly, smokeMid, smoothstep(0.08, 0.55, heightNorm));
+      smokeCol = mix(smokeCol, smokeTop, smoothstep(0.45, 0.95, heightNorm));
+      // Dust skirt dirtiness along early bottom edge
+      float dirtSkirt = (1.0 - smoothstep(0.0, 0.34, heightNorm)) * (1.0 - uTorusMorph * 0.45) * smoothstep(0.004, 0.08, uTime);
+      smokeCol = mix(smokeCol, vec3(0.18, 0.14, 0.11), dirtSkirt * 0.85);
+
+      // Brixner 16 ms mottled honeycomb: opaque dark amber-umber blisters + blazing golden cracks
+      float cellWave = abs(sin(sphDir.x * 16.0 + lobe * 4.5) * cos(sphDir.y * 16.0 - fineLobe * 4.0) + sin(sphDir.z * 16.0));
+      float crackMask = smoothstep(0.92, 1.38, cellWave + crevice * 0.55);
+      float blisterHeat = mix(0.22, 1.18, crackMask);
+
+      // Normal cooling heat (inner throat & crevices stay fiercely fiery longest!)
+      float throatHeat = (1.0 - smoothstep(0.0, 0.72, heightNorm)) * (1.0 - outerFactor * 0.55) * (1.0 - smoothstep(10.0, 48.0, uTime));
+      float crackHeat = crevice * (1.0 - smoothstep(3.5, 28.0, uTime)) * 0.72;
+      float baseHeat = clamp(uCoreHeat * (1.35 - outerFactor * 0.42) + throatHeat * 0.92 + crackHeat * 0.68, 0.0, 1.5);
+      // Blue-white super-hot boost in first 2 milliseconds
+      if (uTime < 0.003) {
+        baseHeat += (1.0 - smoothstep(0.0001, 0.003, uTime)) * 0.45;
+      }
+      float finalHeat = mix(baseHeat, blisterHeat, uBlisterMottle * 0.88);
+      finalHeat *= (1.0 - dirtSkirt * 0.68);
+
+      vec3 fireCol = blackbody(finalHeat);
+      float fireBlend = clamp(smoothstep(0.14, 0.68, finalHeat) * (1.0 - smoothstep(18.0, 62.0, uTime) * 0.75), 0.0, 1.0);
+      albedo = mix(smokeCol, vec3(0.16, 0.12, 0.10), uBlisterMottle * 0.78 * (1.0 - crackMask));
+      emissive = fireCol * fireBlend * mix(0.88, 2.18, clamp(finalHeat, 0.0, 1.0));
+
+      // Signature Trinity ionized-air violet-magenta glow sheathing the outer cap!
+      float rimShell = smoothstep(0.58, 0.98, outerFactor) * smoothstep(0.25, 0.88, heightNorm);
+      emissive += vec3(0.62, 0.30, 0.92) * rimShell * uVioletGlow * (0.48 + 0.42 * sin(az * 3.0 + aSeed.w * 6.0));
+    }
+
+    // ---- ROLE 1: INNER INCANDESCENT HDR PLASMA CORE ----
+    else if (aRole < 1.5) {
+      float coreVis = (1.0 - smoothstep(12.0, 46.0, uTime));
+      if (coreVis <= 0.005) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
+      float cosPhi = mix(-0.85, 0.95, aSeed.y);
+      float sinPhi = sqrt(max(0.0, 1.0 - cosPhi * cosPhi));
+      vec3 d = vec3(ca * sinPhi, cosPhi, sa * sinPhi);
+      float r = uCapRadius * mix(0.12, 0.56, aSeed.z) * mix(1.0, 0.72, uTorusMorph);
+      float cyCore = max(2.0, uCapCenterY + d.y * r * 0.68);
+      center = vec3(d.x * r + smoothstep(1400.0, 8500.0, cyCore) * 280.0, cyCore, d.z * r);
+      size = uCapRadius * mix(0.08, 0.18, aSeed.w) * coreVis;
+      float heat = clamp(uCoreHeat * 1.45 + 0.25, 0.0, 1.5);
+      if (uTime < 0.002) heat = 1.48;
+      albedo = vec3(1.0, 0.92, 0.72);
+      emissive = blackbody(heat) * mix(0.88, 2.55, coreVis);
+    }
+
+    // ---- ROLE 2: RISING DIRT STEM / SUCTION COLUMN ----
+    else if (aRole < 2.5) {
+      if (uStemFactor <= 0.01) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
+      float h = fract(aSeed.y + uStemRise * (0.24 + 0.16 * aSeed.w));
+      // Smooth shrink at very bottom & very top of loop so voxels never pop
+      float loopFade = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(0.90, 1.0, h));
+      float y = h * (uStemTopY + uCapHeight * 0.45);
+      // Hourglass profile: wide flared dusty foot, pinched waist, flared throat into cap
+      float foot = pow(max(0.0001, 1.0 - h), 2.6);
+      float throat = h * h * h;
+      float rProfile = mix(uStemRadiusWaist, uStemRadiusBase, foot) + uStemRadiusWaist * throat * 0.75;
+      float turb = fbm3(vec3(ca * 2.5, h * 9.0 - uStemRise * 1.5, sa * 2.5));
+      float rad = rProfile * mix(0.32, 1.08, pow(max(0.0001, aSeed.z), 0.55)) * (1.0 + turb * 0.26);
+
+      // Gentle subtle atmospheric shear drift high up (historical Trinity stem tilted softly NE!)
+      float shearX = smoothstep(1400.0, 8500.0, y) * 280.0;
+      center = vec3(ca * rad + shearX, y, sa * rad);
+      size = max(14.0, rProfile * mix(0.14, 0.34, aSeed.w)) * uStemFactor * loopFade;
+
+      // Dusty terracotta-sepia-charcoal NM desert soil
+      vec3 dirtDark = vec3(0.22, 0.17, 0.14);
+      vec3 dirtTan = vec3(0.56, 0.44, 0.35);
+      vec3 ashLight = vec3(0.68, 0.61, 0.56);
+      albedo = mix(dirtDark, dirtTan, clamp(0.45 + turb * 0.6 + (1.0 - h) * 0.35, 0.0, 1.0));
+      albedo = mix(albedo, ashLight, smoothstep(0.45, 0.95, h) * smoothstep(20.0, 90.0, uTime));
+      ao = mix(0.52, 1.12, aSeed.z * 0.7 + 0.3);
+
+      // Glowing firelight from the cap underside & hot core shooting down the stem throat
+      float throatGlow = smoothstep(0.35, 0.98, h) * (1.0 - smoothstep(3.5, 26.0, uTime));
+      float coreSpark = (1.0 - aSeed.z) * (1.0 - smoothstep(1.5, 14.0, uTime)) * 0.65;
+      emissive = blackbody(0.35 + throatGlow * 0.75) * (throatGlow * 1.35 + coreSpark);
+    }
+
+    // ---- ROLE 3: BASE SURGE & ADVANCING GROUND DUST SKIRT ----
+    else if (aRole < 3.5) {
+      if (uBaseSurgeAlpha <= 0.01) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
+      bool isMachWall = aSeed.w < 0.44;
+      if (isMachWall) {
+        // Turbulent dust wave kicking up tightly behind advancing Mach stem (fades past ~2.8 km)
+        float distFade = 1.0 - smoothstep(1150.0, 3400.0, uShockRadius);
+        if (distFade <= 0.01) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float lag = mix(0.72, 0.99, aSeed.z);
+        float r = max(uEarlyRadius * 0.92, uShockRadius * lag);
+        float wallH = clamp(r * 0.14, 10.0, 165.0) * (1.0 - smoothstep(0.88, 1.0, lag) * 0.55) * distFade;
+        float y = aSeed.y * wallH;
+        center = vec3(ca * r, y + 1.0, sa * r);
+        size = clamp(r * 0.036, 4.5, 58.0) * mix(0.65, 1.45, aSeed.y) * distFade * uBaseSurgeAlpha;
+        albedo = mix(vec3(0.48, 0.38, 0.31), vec3(0.76, 0.66, 0.56), aSeed.y * 0.7 + 0.25);
+        ao = mix(0.62, 1.1, aSeed.y);
+      } else {
+        // Persistent swirling base surge pancake collar around GZ
+        float roll = fract(aSeed.z + uTime * 0.035);
+        float rollFade = smoothstep(0.0, 0.12, roll) * (1.0 - smoothstep(0.82, 1.0, roll));
+        float r = mix(max(35.0, uStemRadiusBase * 0.65), uBaseSurgeRadius, roll);
+        float curlY = sin(roll * PI) * uBaseSurgeHeight * (0.45 + 0.55 * aSeed.y);
+        center = vec3(ca * r, max(2.0, curlY), sa * r);
+        size = clamp(uBaseSurgeRadius * 0.048, 8.0, 115.0) * mix(0.6, 1.35, aSeed.y) * rollFade * uBaseSurgeAlpha;
+        albedo = mix(vec3(0.42, 0.33, 0.27), vec3(0.70, 0.60, 0.50), aSeed.y * 0.65 + roll * 0.3);
+        ao = mix(0.55, 1.1, aSeed.y);
+      }
+      // Early fiery bounce lighting on the dust skirt
+      float dustFire = smoothstep(0.01, 0.25, uTime) * (1.0 - smoothstep(1.2, 8.0, uTime)) * (1.0 - smoothstep(180.0, 950.0, length(center.xz)));
+      emissive = vec3(1.0, 0.55, 0.20) * dustFire * 0.95;
+    }
+
+    // ---- ROLE 4: CONDENSATION SKIRT COLLARS / ICE RINGS ----
+    else if (aRole < 4.5) {
+      if (uCollarFactor <= 0.01 || uStemTopY < 320.0) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
+      float ringIdx = aSeed.w > 0.45 ? 1.0 : 0.0;
+      float ringY = uStemTopY * mix(0.46, 0.78, ringIdx);
+      float ringR = mix(uStemRadiusWaist * 1.45, uCapRadius * 0.74, ringIdx) * mix(0.78, 1.18, aSeed.z);
+      float thick = clamp(ringR * 0.08, 18.0, 95.0);
+      float wave = sin(az * 7.0 + ringIdx * 2.1 + uVortexAngle * 0.4) * thick * 0.4;
+      float shearX = smoothstep(1400.0, 8500.0, ringY) * 280.0;
+      center = vec3(ca * ringR + shearX, ringY + (aSeed.y - 0.5) * thick + wave, sa * ringR);
+      float rFade = smoothstep(0.0, 0.2, aSeed.z) * (1.0 - smoothstep(0.85, 1.0, aSeed.z));
+      size = clamp(ringR * 0.068, 12.0, 88.0) * uCollarFactor * (0.45 + 0.55 * rFade);
+      albedo = mix(vec3(0.78, 0.84, 0.92), vec3(0.96, 0.94, 0.95), aSeed.y * 0.7 + 0.3);
+      emissive = vec3(0.18, 0.20, 0.26) * uCollarFactor;
+      ao = 1.05;
+    }
+
+    // ---- ROLE 5: FLEETING WILSON CONDENSATION CLOUD ----
+    else {
+      if (uWilsonAlpha <= 0.01) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
+      float elev = mix(0.04, 0.86, pow(max(0.0001, aSeed.y), 0.85));
+      float rHoriz = sqrt(max(0.0, 1.0 - elev * elev));
+      float r = uWilsonRadius * mix(0.86, 1.02, aSeed.z);
+      // Slight bell-shaped flattening over the fireball crown
+      center = vec3(ca * rHoriz * r, elev * r * 0.76 + 8.0, sa * rHoriz * r);
+      float dissolve = smoothstep(1.0 - uWilsonAlpha * 1.25, 1.05 - uWilsonAlpha * 0.4, aSeed.w);
+      size = clamp(uWilsonRadius * 0.052, 8.0, 52.0) * dissolve * uWilsonAlpha;
+      albedo = vec3(0.88, 0.92, 0.97);
+      emissive = uFlashColor * 0.38 * uWilsonAlpha + vec3(0.18, 0.22, 0.28) * uWilsonAlpha;
+      ao = 1.08;
+    }
+
+    if (size <= 0.02) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+
+    // Smoothly shrink cubes right against the camera lens so flying inside the cloud never z-clips walls
+    float dCam = length(cameraPosition - center);
+    float camFade = smoothstep(size * 1.15, size * 3.8, dCam);
+    size *= camFade;
+
+    if (size <= 0.02) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+
+    // World-axis-aligned crisp microvoxel offset!
+    vec3 wp = center + position * size;
+    vWorldPos = wp;
+    vColor = albedo;
+    vEmissive = emissive;
+    vAO = ao;
+
+    vec4 mv = viewMatrix * vec4(wp, 1.0);
+    vDist = -mv.z;
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
+const CLOUD_FRAG = /* glsl */ `
+  uniform float uDawnProgress;
+  uniform float uFlashIntensity;
+  uniform vec3 uFlashColor;
+  uniform vec3 uCapPos;
+  uniform vec3 uFogHorizonWest;
+  uniform vec3 uFogHorizonEast;
+  uniform vec3 uFogZenith;
+
+  varying vec3 vColor;
+  varying vec3 vEmissive;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  varying float vDist;
+  varying float vAO;
+  varying float vRole;
+
+  void main() {
+    vec3 N = normalize(vNormal);
+
+    // Distinct crisp architectural face shading so every single microvoxel reads cleanly!
+    vec3 skyAmb = mix(vec3(0.20, 0.28, 0.44), vec3(0.32, 0.40, 0.56), uDawnProgress);
+    vec3 gndAmb = vec3(0.14, 0.11, 0.10);
+    vec3 light = mix(gndAmb, skyAmb, N.y * 0.5 + 0.5) * 1.25;
+
+    // Eastern high-altitude rising dawn sunlight (+X) — brightens dramatically above 2.5 km!
+    vec3 dawnDir = normalize(vec3(0.92, 0.34, -0.22));
+    float altSun = smoothstep(900.0, 5800.0, vWorldPos.y);
+    float ndlDawn = max(0.0, dot(N, dawnDir));
+    light += vec3(1.04, 0.72, 0.50) * ndlDawn * mix(0.45, 1.55, altSun * (0.45 + 0.55 * uDawnProgress));
+
+    // Cool sky rim from west/above for sculptural contrast
+    float ndlWest = max(0.0, dot(N, normalize(vec3(-0.7, 0.55, 0.35))));
+    light += vec3(0.32, 0.44, 0.68) * ndlWest * 0.38;
+
+    // Strong upward bounce illumination on stem/dust from glowing cap core
+    if (uFlashIntensity > 0.002 && vRole > 1.5) {
+      vec3 toCap = uCapPos - vWorldPos;
+      float dC = length(toCap);
+      float ndlCap = clamp(dot(N, toCap / max(dC, 0.001)) * 0.8 + 0.25, 0.0, 1.0);
+      float atten = 1.0 / (1.0 + pow(max(0.0001, dC) / 2400.0, 1.35));
+      light += uFlashColor * uFlashIntensity * ndlCap * atten * 3.4;
+    }
+
+    vec3 col = vColor * light * vAO + vEmissive;
+
+    // Soft distant aerial perspective matching sky dome (preserving blazing emissive luminosity)
+    vec3 viewDir = normalize(vWorldPos - cameraPosition);
+    float east = smoothstep(-0.35, 0.85, viewDir.x);
+    float elev = smoothstep(0.0, 0.42, max(0.0, viewDir.y));
+    vec3 fogCol = mix(mix(uFogHorizonWest, uFogHorizonEast, east), uFogZenith, elev);
+    float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 34000.0, 1.45)), 0.0, 0.68);
+    // Bright plasma shines straight through haze
+    float lum = dot(vEmissive, vec3(0.299, 0.587, 0.114));
+    fogAmt *= (1.0 - clamp(lum * 0.35, 0.0, 0.82));
+    col = mix(col, fogCol, fogAmt);
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+export interface DetonationSystem {
+  group: THREE.Group;
+  update: (
+    blast: BlastState,
+    dawnProgress: number,
+    fogWest: THREE.Color,
+    fogEast: THREE.Color,
+    fogZenith: THREE.Color,
+    cameraPos: THREE.Vector3
+  ) => void;
+}
+
+export function createDetonationSystem(
+  guyWireAnchors: StructuresSystem['guyWireAnchors']
+): DetonationSystem {
+  const group = new THREE.Group();
+  group.name = 'TrinityDetonation';
+
+  const rand = mulberry32(19450529);
+
+  // =========================================================================
+  // 1. 26,200-CUBE GPU VOLUMETRIC MICROVOXEL CLOUD & FIREBALL
+  // =========================================================================
+  const counts = [
+    12000, // 0: Fireball / toroidal mushroom cap
+    2000,  // 1: Inner incandescent HDR core
+    4800,  // 2: Rising dirt stem
+    4200,  // 3: Base surge & advancing Mach-stem dust skirt
+    1800,  // 4: Condensation collar rings
+    1400,  // 5: Wilson condensation dome
+  ];
+  const totalVoxels = counts.reduce((a, b) => a + b, 0);
+
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const instGeo = new THREE.InstancedBufferGeometry();
+  instGeo.index = boxGeo.index;
+  instGeo.attributes.position = boxGeo.attributes.position;
+  instGeo.attributes.normal = boxGeo.attributes.normal;
+
+  const seeds = new Float32Array(totalVoxels * 4);
+  const roles = new Float32Array(totalVoxels);
+
+  let idx = 0;
+  for (let r = 0; r < counts.length; r++) {
+    const c = counts[r];
+    for (let i = 0; i < c; i++) {
+      seeds[idx * 4] = rand();
+      seeds[idx * 4 + 1] = rand();
+      seeds[idx * 4 + 2] = rand();
+      seeds[idx * 4 + 3] = rand();
+      roles[idx] = r;
+      idx++;
+    }
+  }
+
+  instGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
+  instGeo.setAttribute('aRole', new THREE.InstancedBufferAttribute(roles, 1));
+  instGeo.instanceCount = totalVoxels;
+  instGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 4000, 0), 22000);
+
+  const cloudUniforms = {
+    uTime: { value: -3.0 },
+    uCapRadius: { value: 0 },
+    uCapHeight: { value: 0 },
+    uCapCenterY: { value: BURST_HEIGHT_M },
+    uEarlyRadius: { value: 0 },
+    uTorusMorph: { value: 0 },
+    uAnvilFactor: { value: 0 },
+    uVortexAngle: { value: 0 },
+    uStemFactor: { value: 0 },
+    uStemRadiusBase: { value: 0 },
+    uStemRadiusWaist: { value: 0 },
+    uStemTopY: { value: 0 },
+    uStemRise: { value: 0 },
+    uBaseSurgeRadius: { value: 0 },
+    uBaseSurgeHeight: { value: 0 },
+    uBaseSurgeAlpha: { value: 0 },
+    uShockRadius: { value: 0 },
+    uShockAlpha: { value: 0 },
+    uCollarFactor: { value: 0 },
+    uWilsonAlpha: { value: 0 },
+    uWilsonRadius: { value: 0 },
+    uTemperatureK: { value: 292 },
+    uCoreHeat: { value: 0 },
+    uBlisterMottle: { value: 0 },
+    uVioletGlow: { value: 0 },
+    uDawnProgress: { value: 0 },
+    uFlashIntensity: { value: 0 },
+    uFlashColor: { value: new THREE.Color(1, 0.96, 0.88) },
+    uCapPos: { value: new THREE.Vector3(0, BURST_HEIGHT_M, 0) },
+    uFogHorizonWest: { value: new THREE.Color(0x1f283a) },
+    uFogHorizonEast: { value: new THREE.Color(0x6e4738) },
+    uFogZenith: { value: new THREE.Color(0x0c1324) },
+  };
+
+  const cloudMat = new THREE.ShaderMaterial({
+    vertexShader: CLOUD_VERT,
+    fragmentShader: CLOUD_FRAG,
+    uniforms: cloudUniforms,
+    depthWrite: true,
+    transparent: false,
+  });
+
+  const cloudMesh = new THREE.Mesh(instGeo, cloudMat);
+  cloudMesh.frustumCulled = false;
+  cloudMesh.visible = false;
+  group.add(cloudMesh);
+
+  // Solid incandescent inner core plug during early 0–2 s so zero pinpoint gaps ever peek through
+  const innerCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const innerCoreSphere = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 3), innerCoreMat);
+  innerCoreSphere.visible = false;
+  group.add(innerCoreSphere);
+
+  // =========================================================================
+  // 2. GUY-WIRE "ROPE TRICK" PLASMA SPIKES (0.1 ms – 32 ms)
+  // =========================================================================
+  const ropeCount = 320;
+  const ropeMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const ropeMesh = new THREE.InstancedMesh(boxGeo, ropeMat, ropeCount);
+  ropeMesh.frustumCulled = false;
+  ropeMesh.visible = false;
+  const ropeSeeds: Array<{ wireIdx: number; frac: number; jx: number; jy: number; jz: number; sz: number }> = [];
+  for (let i = 0; i < ropeCount; i++) {
+    ropeSeeds.push({
+      wireIdx: i % Math.max(1, guyWireAnchors.length),
+      frac: rand(),
+      jx: rand() - 0.5,
+      jy: rand() - 0.5,
+      jz: rand() - 0.5,
+      sz: 0.45 + rand() * 0.95,
+    });
+  }
+  group.add(ropeMesh);
+
+  // =========================================================================
+  // 3. TRANSLUCENT FRESNEL MACH-STEM SHOCKWAVE DOME
+  // =========================================================================
+  const shockGeo = new THREE.SphereGeometry(1, 64, 36, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  const shockUniforms = {
+    uAlpha: { value: 0 },
+    uColor: { value: new THREE.Color(0xdbe9ff) },
+    uRadius: { value: 1 },
+  };
+  const shockMat = new THREE.ShaderMaterial({
+    uniforms: shockUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      varying vec3 vNormalW;
+      varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uAlpha;
+      uniform vec3 uColor;
+      uniform float uRadius;
+      varying vec3 vNormalW;
+      varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
+      void main() {
+        vec3 N = normalize(vNormalW);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float fresnel = pow(max(0.0001, 1.0 - abs(dot(N, V))), 2.8);
+        // Intense crisp vertical Mach-stem collar scraping right along the desert floor
+        float groundCollar = exp(-pow(max(0.0001, vLocalPos.y) / 0.14, 1.7)) * 1.45;
+        // Subtle crisp quantized microvoxel optical banding
+        float bands = 0.85 + 0.15 * sin(floor(vLocalPos.y * 64.0) * 1.7 + floor(atan(vLocalPos.z, vLocalPos.x + 0.0001) * 48.0));
+        float topFade = 1.0 - smoothstep(0.25, 1.0, vLocalPos.y);
+        float a = (fresnel * 1.15 + groundCollar * 0.55) * bands * (0.42 + 0.58 * topFade) * uAlpha;
+        // Double-ring shock lip shimmer
+        gl_FragColor = vec4(uColor * (1.0 + groundCollar * 0.45), clamp(a, 0.0, 0.72));
+      }
+    `,
+  });
+  const shockMesh = new THREE.Mesh(shockGeo, shockMat);
+  shockMesh.position.set(0, 0, 0);
+  shockMesh.frustumCulled = false;
+  shockMesh.visible = false;
+  group.add(shockMesh);
+
+  // =========================================================================
+  // 3b. FIREBALL-LOCAL OPTICAL GLARE (anamorphic lens flare around the plasma ONLY)
+  // Pure camera-lens glare from the incandescent fireball — atmospheric scatter
+  // in the sky dome is intentionally untouched.
+  // =========================================================================
+  const glareUniforms = {
+    uIntensity: { value: 0 },
+    uColor: { value: new THREE.Color(1, 0.95, 0.86) },
+    uSize: { value: 120 },
+    uCenter: { value: new THREE.Vector3(0, BURST_HEIGHT_M, 0) },
+    uAspect: { value: 1.0 },
+  };
+  const glareMat = new THREE.ShaderMaterial({
+    uniforms: glareUniforms,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      uniform vec3 uCenter;
+      uniform float uSize;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv * 2.0 - 1.0;
+        vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 wp = uCenter + (camRight * position.x + camUp * position.y) * uSize;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+
+      void main() {
+        if (uIntensity <= 0.001) discard;
+        float r = length(vUv);
+
+        // Dense blazing core
+        float core = exp(-r * r * 18.0) * 1.35;
+        // Broad optical halo
+        float halo = exp(-r * 2.35) * 0.62;
+
+        // 6-point starburst rays from the plasma sphere
+        float ang = atan(vUv.y, vUv.x + 0.0001);
+        float rays = pow(max(0.0001, abs(cos(ang * 3.0))), 26.0) * exp(-r * 3.4) * 0.55;
+
+        // Anamorphic horizontal streak + subtle vertical spike (Fastax lens signature)
+        float streakH = exp(-abs(vUv.y) * 52.0) * exp(-abs(vUv.x) * 1.55) * 0.85;
+        float streakV = exp(-abs(vUv.x) * 58.0) * exp(-abs(vUv.y) * 2.4) * 0.38;
+
+        // Faint chromatic rim right at the plasma edge
+        float rimQ = (r - 0.42) * 7.5;
+        float rim = exp(-(rimQ * rimQ)) * 0.22;
+
+        float a = (core + halo + rays + streakH + streakV + rim) * uIntensity;
+        vec3 c = uColor * (1.0 + rim * vec3(0.35, 0.12, 0.55).r * 2.0);
+        gl_FragColor = vec4(c * a, clamp(a, 0.0, 1.0));
+      }
+    `,
+  });
+  const glareMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), glareMat);
+  glareMesh.frustumCulled = false;
+  glareMesh.renderOrder = 6;
+  glareMesh.visible = false;
+  group.add(glareMesh);
+
+  // =========================================================================
+  // 4. DETERMINISTIC SITE PYROLYSIS SMOKE & SHOCK-IMPACT DUST BURSTS
+  // =========================================================================
+  interface DustPuff {
+    cx: number;
+    cy: number;
+    cz: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    startT: number;
+    duration: number;
+    maxSize: number;
+    color: THREE.Color;
+    isPyrolysis: boolean;
+  }
+  const puffs: DustPuff[] = [];
+  const addSitePuffs = (
+    site: { x: number; z: number; distanceM: number; arrivalS: number },
+    pyroCount: number,
+    burstCount: number,
+    spread: number,
+    burstSpeed: number,
+    puffScale: number
+  ) => {
+    const gy = getTerrainHeight(site.x, site.z);
+    const ox = site.x / Math.max(1, site.distanceM);
+    const oz = site.z / Math.max(1, site.distanceM);
+    // White thermal-pulse pyrolysis smoke right before the shock hits!
+    for (let i = 0; i < pyroCount; i++) {
+      puffs.push({
+        cx: site.x + (rand() - 0.5) * spread * 0.7,
+        cy: gy + 1.5 + rand() * 4.0,
+        cz: site.z + (rand() - 0.5) * spread * 0.7,
+        vx: (rand() - 0.5) * 1.2 + ox * 0.6,
+        vy: 1.8 + rand() * 3.5,
+        vz: (rand() - 0.5) * 1.2 + oz * 0.6,
+        startT: 0.14 + rand() * Math.max(0.4, site.arrivalS - 0.35),
+        duration: 1.2 + rand() * 1.6,
+        maxSize: (1.2 + rand() * 2.2) * puffScale,
+        color: new THREE.Color(0xd8d6d0),
+        isPyrolysis: true,
+      });
+    }
+    // Massive shockwave impact dust plume
+    for (let i = 0; i < burstCount; i++) {
+      const ang = (rand() - 0.5) * 1.4;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const dx = ox * ca - oz * sa;
+      const dz = ox * sa + oz * ca;
+      const spd = burstSpeed * (0.25 + rand() * 0.95);
+      puffs.push({
+        cx: site.x + (rand() - 0.5) * spread,
+        cy: gy + 0.8 + rand() * 3.2,
+        cz: site.z + (rand() - 0.5) * spread,
+        vx: dx * spd,
+        vy: (2.0 + rand() * 7.5) * puffScale,
+        vz: dz * spd,
+        startT: site.arrivalS + rand() * 0.55,
+        duration: 4.5 + rand() * 7.5,
+        maxSize: (2.8 + rand() * 6.2) * puffScale,
+        color: new THREE.Color(rand() > 0.45 ? 0x9c8771 : 0x7e6b58),
+        isPyrolysis: false,
+      });
+    }
+  };
+
+  addSitePuffs(SITES.jumbo, 45, 220, 16, 26, 1.35);
+  addSitePuffs(SITES.sheds, 95, 320, 26, 22, 1.45);
+  // Engle Junction township (2,503 m): heavy pre-shock pyrolysis smoke + massive dust plume
+  addSitePuffs(SITES.town, 110, 340, 52, 26, 1.55);
+  addSitePuffs(SITES.ranch, 0, 160, 32, 11, 1.15);
+  addSitePuffs(SITES.s10000, 0, 85, 28, 7, 0.85);
+
+  const puffMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const puffMesh = new THREE.InstancedMesh(boxGeo, puffMat, puffs.length);
+  puffMesh.frustumCulled = false;
+  puffMesh.visible = false;
+  const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+  for (let i = 0; i < puffs.length; i++) {
+    puffMesh.setMatrixAt(i, zeroMat);
+    puffMesh.setColorAt(i, puffs[i].color);
+  }
+  puffMesh.instanceMatrix.needsUpdate = true;
+  if (puffMesh.instanceColor) puffMesh.instanceColor.needsUpdate = true;
+  group.add(puffMesh);
+
+  const _pos = new THREE.Vector3();
+  const _scale = new THREE.Vector3();
+  const _quat = new THREE.Quaternion();
+  const _mat = new THREE.Matrix4();
+  const _ropeCol = new THREE.Color();
+
+  const update = (
+    blast: BlastState,
+    dawnProgress: number,
+    fogWest: THREE.Color,
+    fogEast: THREE.Color,
+    fogZenith: THREE.Color,
+    cameraPos: THREE.Vector3
+  ) => {
+    const t = blast.t;
+    if (!blast.detonated || t <= 0.00001) {
+      cloudMesh.visible = false;
+      innerCoreSphere.visible = false;
+      ropeMesh.visible = false;
+      shockMesh.visible = false;
+      puffMesh.visible = false;
+      glareMesh.visible = false;
+      return;
+    }
+
+    cloudMesh.visible = true;
+    cloudUniforms.uTime.value = t;
+    cloudUniforms.uCapRadius.value = blast.capRadius;
+    cloudUniforms.uCapHeight.value = blast.capHeight;
+    cloudUniforms.uCapCenterY.value = blast.capCenterY;
+    cloudUniforms.uEarlyRadius.value = Math.min(240, blast.fireballRadius);
+    cloudUniforms.uTorusMorph.value = blast.torusMorph;
+    cloudUniforms.uAnvilFactor.value = blast.anvilFactor;
+    cloudUniforms.uVortexAngle.value = blast.vortexAngle;
+    cloudUniforms.uStemFactor.value = blast.stemFactor;
+    cloudUniforms.uStemRadiusBase.value = blast.stemRadiusBase;
+    cloudUniforms.uStemRadiusWaist.value = blast.stemRadiusWaist;
+    cloudUniforms.uStemTopY.value = blast.stemTopY;
+    cloudUniforms.uStemRise.value = blast.stemRise;
+    cloudUniforms.uBaseSurgeRadius.value = blast.baseSurgeRadius;
+    cloudUniforms.uBaseSurgeHeight.value = blast.baseSurgeHeight;
+    cloudUniforms.uBaseSurgeAlpha.value = blast.baseSurgeAlpha;
+    cloudUniforms.uShockRadius.value = blast.shockRadius;
+    cloudUniforms.uShockAlpha.value = blast.shockAlpha;
+    cloudUniforms.uCollarFactor.value = blast.collarFactor;
+    cloudUniforms.uWilsonAlpha.value = blast.wilsonAlpha;
+    cloudUniforms.uWilsonRadius.value = blast.wilsonRadius;
+    cloudUniforms.uTemperatureK.value = blast.temperatureK;
+    cloudUniforms.uCoreHeat.value = blast.coreHeat;
+    cloudUniforms.uBlisterMottle.value = blast.blisterMottle;
+    cloudUniforms.uVioletGlow.value = blast.violetGlow;
+    cloudUniforms.uDawnProgress.value = dawnProgress;
+    cloudUniforms.uFlashIntensity.value = blast.flashIntensity;
+    cloudUniforms.uFlashColor.value.setRGB(blast.flashRGB[0], blast.flashRGB[1], blast.flashRGB[2]);
+    cloudUniforms.uCapPos.value.set(0, blast.capCenterY, 0);
+    cloudUniforms.uFogHorizonWest.value.copy(fogWest);
+    cloudUniforms.uFogHorizonEast.value.copy(fogEast);
+    cloudUniforms.uFogZenith.value.copy(fogZenith);
+
+    // Fireball-local optical glare: tracks the luminous plasma, sized to its radius.
+    // Deliberately independent of sky/atmospheric scattering.
+    const glareVis = blast.luminosity > 0.015;
+    glareMesh.visible = glareVis;
+    if (glareVis) {
+      const shearX = smoothstep(1400, 8500, blast.capCenterY) * 280;
+      glareUniforms.uCenter.value.set(shearX, Math.max(18, blast.capCenterY), 0);
+      const camDist = cameraPos.distanceTo(glareUniforms.uCenter.value);
+      // Angular glare size: stays optically consistent from 100 m to 20 km
+      glareUniforms.uSize.value = clamp(blast.capRadius * 5.6 + camDist * 0.045 + 22, 26, 2600);
+      // Peak plasma brightness, softened at extreme proximity so the lens never overloads
+      glareUniforms.uIntensity.value = clamp(blast.luminosity * 1.42, 0, 2.5) *
+        clamp(0.55 + camDist / 900, 0.55, 1.0);
+      glareUniforms.uColor.value.setRGB(
+        Math.min(1.35, blast.flashRGB[0] * 1.12),
+        Math.min(1.35, blast.flashRGB[1] * 1.06),
+        Math.min(1.35, blast.flashRGB[2] * 1.02)
+      );
+    }
+
+    // Solid opaque inner core plug during early dense fireball (prevents any hairline voxel gaps)
+    const plugVis = t < 2.4;
+    innerCoreSphere.visible = plugVis;
+    if (plugVis) {
+      const fade = 1.0 - smoothstep(0.9, 2.4, t);
+      const rPlug = blast.capRadius * 0.72 * fade;
+      innerCoreSphere.position.set(0, Math.max(rPlug * 0.15, blast.capCenterY), 0);
+      innerCoreSphere.scale.set(rPlug, rPlug * 0.76, rPlug);
+      const boost = t < 0.005 ? 2.75 : (1.0 - blast.blisterMottle * 0.52) * 2.05;
+      innerCoreMat.color.setRGB(
+        blast.flashRGB[0] * boost,
+        blast.flashRGB[1] * boost,
+        blast.flashRGB[2] * boost
+      );
+    }
+
+    // Guy-wire Rope-Trick plasma spikes
+    if (blast.ropeTrickFactor > 0.01 && guyWireAnchors.length > 0) {
+      ropeMesh.visible = true;
+      const isBlue = t < 0.0025;
+      _ropeCol.setRGB(
+        isBlue ? 1.85 : 2.15,
+        isBlue ? 2.1 : 1.65,
+        isBlue ? 2.65 : 0.85
+      );
+      ropeMat.color.copy(_ropeCol);
+      for (let i = 0; i < ropeCount; i++) {
+        const s = ropeSeeds[i];
+        const gw = guyWireAnchors[s.wireIdx];
+        const maxDist = Math.min(gw.length * 1.45, blast.ropeTrickLength);
+        const startDist = blast.capRadius * 0.78;
+        const along = startDist + s.frac * Math.max(2.0, maxDist - startDist);
+        if (along > maxDist) {
+          ropeMesh.setMatrixAt(i, zeroMat);
+          continue;
+        }
+        const taper = 1.0 - s.frac * 0.78;
+        const spread = (1.1 + (1.0 - s.frac) * 3.8) * blast.ropeTrickFactor;
+        _pos.copy(gw.top).addScaledVector(gw.dir, along);
+        _pos.x += s.jx * spread;
+        _pos.y = Math.max(0.5, _pos.y + s.jy * spread);
+        _pos.z += s.jz * spread;
+        const sz = s.sz * (1.2 + taper * 3.4) * blast.ropeTrickFactor;
+        _scale.set(sz, sz, sz);
+        _mat.compose(_pos, _quat, _scale);
+        ropeMesh.setMatrixAt(i, _mat);
+      }
+      ropeMesh.instanceMatrix.needsUpdate = true;
+    } else {
+      ropeMesh.visible = false;
+    }
+
+    // Translucent Mach-stem shockwave dome
+    if (blast.shockAlpha > 0.002 && blast.shockRadius > 20) {
+      shockMesh.visible = true;
+      shockMesh.scale.set(blast.shockRadius, blast.shockRadius * 0.92, blast.shockRadius);
+      shockUniforms.uAlpha.value = clamp(blast.shockAlpha * 1.15, 0, 0.85);
+      shockUniforms.uRadius.value = blast.shockRadius;
+      // Slightly cooler white-blue in Mach phase, warm tinted near the fireball
+      shockUniforms.uColor.value.setRGB(
+        0.86 + blast.flashRGB[0] * 0.25 * blast.flashIntensity,
+        0.91 + blast.flashRGB[1] * 0.18 * blast.flashIntensity,
+        1.0
+      );
+    } else {
+      shockMesh.visible = false;
+    }
+
+    // Site pyrolysis smoke & impact dust bursts
+    const lit = clamp(0.42 + dawnProgress * 0.22 + blast.flashIntensity * 1.15, 0.35, 1.85);
+    puffMat.color.setRGB(
+      lit * (0.85 + blast.flashRGB[0] * 0.25),
+      lit * (0.85 + blast.flashRGB[1] * 0.22),
+      lit * (0.90 + blast.flashRGB[2] * 0.18)
+    );
+    let anyPuff = false;
+    for (let i = 0; i < puffs.length; i++) {
+      const p = puffs[i];
+      const age = t - p.startT;
+      if (age <= 0 || age >= p.duration) {
+        puffMesh.setMatrixAt(i, zeroMat);
+        continue;
+      }
+      anyPuff = true;
+      const u = age / p.duration;
+      const dragT = p.isPyrolysis ? age : (1 - Math.exp(-age * 0.52)) / 0.52;
+      _pos.set(
+        p.cx + p.vx * dragT,
+        Math.max(p.cy, p.cy + p.vy * dragT),
+        p.cz + p.vz * dragT
+      );
+      const grow = smoothstep(0.0, 0.22, u) * (1.0 - smoothstep(0.52, 1.0, u));
+      const sz = p.maxSize * grow;
+      _scale.set(sz, sz * (p.isPyrolysis ? 1.35 : 0.85), sz);
+      _mat.compose(_pos, _quat, _scale);
+      puffMesh.setMatrixAt(i, _mat);
+    }
+    puffMesh.visible = anyPuff;
+    if (anyPuff) {
+      puffMesh.instanceMatrix.needsUpdate = true;
+    }
+  };
+
+  return { group, update };
+}

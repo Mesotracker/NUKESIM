@@ -1,0 +1,1107 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { TrinityAudio } from './audio';
+import { DetonationSystem, createDetonationSystem } from './detonation';
+import { EnvironmentSystem, createEnvironmentSystem } from './environment';
+import {
+  LANDMARK_LIST,
+  SITES,
+  TIME_MAX,
+  TIME_MIN,
+  TimeScaleMode,
+  VantageId,
+  clamp,
+  evaluateBlastState,
+  getAutoTimeScale,
+  getPeakOverpressurePsi,
+  getShockArrivalTime,
+  lerp,
+  smoothstep,
+} from './physics';
+import { PEOPLE_CATALOG, PeopleSystem, createPeopleSystem } from './people';
+import { StructuresSystem, createStructuresSystem } from './structures';
+import { TerrainSystem, createTerrainSystem, getTerrainHeight } from './terrain';
+import { TownSystem, createTownSystem } from './town';
+
+const TRINITY_FILM_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uExposure: { value: 1.05 },
+    uFlashWhite: { value: 0.0 },
+    uFlashTint: { value: new THREE.Color(0xdcebff) },
+    uGrainTime: { value: 0.0 },
+    uGrainAmount: { value: 0.026 },
+    uVignette: { value: 0.26 },
+    uShockWave: { value: 0.0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uExposure;
+    uniform float uFlashWhite;
+    uniform vec3 uFlashTint;
+    uniform float uGrainTime;
+    uniform float uGrainAmount;
+    uniform float uVignette;
+    uniform float uShockWave;
+    varying vec2 vUv;
+
+    // Narkowicz ACES Filmic tone mapping
+    vec3 acesFilm(vec3 x) {
+      const float a = 2.51;
+      const float b = 0.03;
+      const float c = 2.43;
+      const float d = 0.59;
+      const float e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+
+    float hash12(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+
+    void main() {
+      vec2 uv = vUv;
+
+      // Brief crisp optical chromatic/radial refraction pulse when shockwave slams over the lens
+      vec3 hdr;
+      if (uShockWave > 0.001) {
+        vec2 centered = uv - 0.5;
+        float ca = uShockWave * 0.0045;
+        hdr.r = texture2D(tDiffuse, uv + centered * ca).r;
+        hdr.g = texture2D(tDiffuse, uv).g;
+        hdr.b = texture2D(tDiffuse, uv - centered * ca).b;
+      } else {
+        hdr = texture2D(tDiffuse, uv).rgb;
+      }
+
+      // Exposure adaptation + restrained transient detonation flash impulse
+      hdr *= uExposure;
+      vec3 mapped = acesFilm(hdr);
+      mapped = mix(mapped, uFlashTint, clamp(uFlashWhite, 0.0, 0.56));
+
+      // Delicate optical edge vignette (subtle Fastax lens feel)
+      vec2 v = uv - 0.5;
+      float vig = 1.0 - dot(v, v) * uVignette * 2.1;
+      mapped *= clamp(vig, 0.45, 1.0);
+
+      // Subtle luminance-weighted archival 1945 film grain
+      float g = (hash12(gl_FragCoord.xy + vec2(uGrainTime * 17.3, uGrainTime * 31.7)) - 0.5);
+      float lum = dot(mapped, vec3(0.299, 0.587, 0.114));
+      mapped += g * uGrainAmount * (0.45 + 0.55 * (1.0 - lum));
+
+      // Linear -> sRGB output encoding
+      mapped = pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
+      gl_FragColor = vec4(mapped, 1.0);
+    }
+  `,
+};
+
+export interface ProjectedPin {
+  id: string;
+  label: string;
+  sublabel: string;
+  x: number; // px or 0..100%
+  y: number;
+  visible: boolean;
+  opacity: number;
+  status: 'intact' | 'hit' | 'vaporized' | 'landmark';
+}
+
+export interface HoveredPerson {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+}
+
+export interface HudSnapshot {
+  t: number;
+  playing: boolean;
+  timeScaleMode: TimeScaleMode;
+  effectiveTimeScale: number;
+  vantageId: VantageId;
+  autoTrackEngaged: boolean;
+  phaseLabel: string;
+  phaseCode: string;
+  detonated: boolean;
+
+  // Live physical telemetry
+  fireballRadiusM: number;
+  temperatureK: number;
+  shockRadiusM: number;
+  shockMach: number;
+  cloudTopM: number;
+  cameraDistM: number;
+  cameraArrivalS: number;
+  cameraPeakPsi: number;
+  shockHitCamera: boolean;
+  shockImpactFlash: number; // 0..1 pulse when wave crosses camera
+  cameraInsideFireball: boolean;
+
+  possessedId: string | null;
+  possessedName: string | null;
+  possessedSite: string | null;
+  hoveredPerson: HoveredPerson | null;
+
+  muted: boolean;
+  pins: ProjectedPin[];
+}
+
+interface CameraPreset {
+  pos: THREE.Vector3;
+  target: THREE.Vector3;
+  fov: number;
+  isAuto?: boolean;
+}
+
+export class TrinityEngine {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
+  private filmPass: ShaderPass;
+
+  private terrain: TerrainSystem;
+  private structures: StructuresSystem;
+  private town: TownSystem;
+  private people: PeopleSystem;
+  private detonation: DetonationSystem;
+  private environment: EnvironmentSystem;
+  private audio: TrinityAudio;
+
+  private presets: Record<VantageId, CameraPreset>;
+  private activeVantage: VantageId = 'auto';
+  private autoTrackEngaged = true;
+  private userHasInteracted = false;
+  private possessedId: string | null = null;
+  private returnView: {
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+    fov: number;
+    vantageId: VantageId;
+    autoTrackEngaged: boolean;
+  } | null = null;
+  private lookYaw = 0;
+  private lookPitch = 0;
+  private lookDragging = false;
+  private pointerDownAt: { x: number; y: number } | null = null;
+  private lastLookX = 0;
+  private lastLookY = 0;
+  private hoveredPersonId: string | null = null;
+  private hoverX = 0;
+  private hoverY = 0;
+  private readonly heldKeys = new Set<string>();
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+
+  // Smooth short-hop camera transition
+  private transition: {
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    startTarget: THREE.Vector3;
+    endTarget: THREE.Vector3;
+    startFov: number;
+    endFov: number;
+    elapsed: number;
+    duration: number;
+  } | null = null;
+
+  // Simulation clock
+  private simTime = -3.0;
+  private playing = false;
+  private timeScaleMode: TimeScaleMode = 'auto';
+  private wallTime = 0;
+  private lastFrameMs = 0;
+  private rafId = 0;
+  private lastHudPushMs = 0;
+  private disposed = false;
+
+  // Transient optical flash impulse & smoothed auto-exposure
+  private flashWhiteImpulse = 0;
+  private smoothedExposure = 1.08;
+  private prevSimTime = -3.0;
+  private shockShakeTimer = -1;
+  private shockShakeStrength = 0;
+  private shockHitFlag = false;
+
+  // Reusable scratch vectors
+  private _shakeOffset = new THREE.Vector3();
+  private _proj = new THREE.Vector3();
+  private _desiredAutoPos = new THREE.Vector3();
+  private _desiredAutoTarget = new THREE.Vector3();
+  private _eyePos = new THREE.Vector3();
+  private _lookDir = new THREE.Vector3();
+  private _onHudUpdate: (snap: HudSnapshot) => void;
+  private _onFirstInteract?: () => void;
+
+  private width = 1;
+  private height = 1;
+  private resizeObserver: ResizeObserver;
+
+  constructor(
+    container: HTMLElement,
+    onHudUpdate: (snap: HudSnapshot) => void,
+    onFirstInteract?: () => void
+  ) {
+    this.container = container;
+    this._onHudUpdate = onHudUpdate;
+    this._onFirstInteract = onFirstInteract;
+    this.width = Math.max(1, container.clientWidth);
+    this.height = Math.max(1, container.clientHeight);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(this.width, this.height);
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0a1120);
+
+    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 56000);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.065;
+    this.controls.rotateSpeed = 0.72;
+    this.controls.zoomSpeed = 1.05;
+    this.controls.panSpeed = 0.85;
+    this.controls.minDistance = 6;
+    this.controls.maxDistance = 19500;
+    this.controls.maxPolarAngle = Math.PI * 0.88;
+
+    this.controls.addEventListener('start', () => {
+      this.audio.unlock();
+      if (this.activeVantage === 'auto' && this.autoTrackEngaged) {
+        this.autoTrackEngaged = false;
+      }
+      this.transition = null;
+      this.markInteracted();
+    });
+
+    // Build all 3D world subsystems
+    this.environment = createEnvironmentSystem();
+    this.scene.add(this.environment.group);
+
+    this.terrain = createTerrainSystem();
+    this.scene.add(this.terrain.group);
+
+    this.structures = createStructuresSystem();
+    this.scene.add(this.structures.group);
+
+    this.town = createTownSystem();
+    this.scene.add(this.town.group);
+
+    this.people = createPeopleSystem();
+    this.scene.add(this.people.group);
+
+    this.detonation = createDetonationSystem(this.structures.guyWireAnchors);
+    this.scene.add(this.detonation.group);
+
+    this.audio = new TrinityAudio();
+
+    this.renderer.domElement.addEventListener('pointerdown', this.onCanvasPointerDown);
+    this.renderer.domElement.addEventListener('pointermove', this.onCanvasPointerMove);
+    this.renderer.domElement.addEventListener('pointerleave', this.onCanvasPointerLeave);
+    window.addEventListener('pointerup', this.onCanvasPointerUp);
+    window.addEventListener('pointercancel', this.onCanvasPointerUp);
+    window.addEventListener('keydown', this.onFirstPersonKeyDown);
+    window.addEventListener('keyup', this.onFirstPersonKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
+
+    // HDR Post-processing pipeline (Retina DPR-scaled + safe MSAA capability check)
+    const dpr = this.renderer.getPixelRatio();
+    const canMsaa =
+      this.renderer.capabilities.isWebGL2 &&
+      (this.renderer.extensions.has('EXT_color_buffer_float') ||
+        this.renderer.extensions.has('EXT_color_buffer_half_float'));
+    const rt = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.floor(this.width * dpr)),
+      Math.max(1, Math.floor(this.height * dpr)),
+      {
+        type: THREE.HalfFloatType,
+        samples: canMsaa ? Math.min(4, this.renderer.capabilities.maxSamples || 0) : 0,
+      }
+    );
+    this.composer = new EffectComposer(this.renderer, rt);
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(this.width, this.height);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(this.width, this.height),
+      0.24, // refined bloom strength (less glare)
+      0.38, // tighter crisp optical radius
+      1.48  // higher HDR threshold so only plasma/beacons bloom
+    );
+    this.composer.addPass(this.bloomPass);
+
+    this.filmPass = new ShaderPass(TRINITY_FILM_SHADER);
+    this.composer.addPass(this.filmPass);
+
+    // Precompute ground-aligned historical camera presets
+    const gzY = getTerrainHeight(0, 0);
+    const jY = getTerrainHeight(SITES.jumbo.x, SITES.jumbo.z);
+    const sY = getTerrainHeight(SITES.sheds.x, SITES.sheds.z);
+    const rY = getTerrainHeight(SITES.ranch.x, SITES.ranch.z);
+    const bY = getTerrainHeight(SITES.s10000.x, SITES.s10000.z);
+    const wY = getTerrainHeight(SITES.town.x, SITES.town.z);
+
+    this.presets = {
+      auto: {
+        pos: new THREE.Vector3(-82, gzY + 13.5, 98),
+        target: new THREE.Vector3(0, gzY + 16.5, 0),
+        fov: 42,
+        isAuto: true,
+      },
+      tower: {
+        pos: new THREE.Vector3(-68, gzY + 10.0, 108),
+        target: new THREE.Vector3(0, gzY + 15.5, 0),
+        fov: 44,
+      },
+      jumbo: {
+        // Short orbit pivot centered beside Jumbo so dragging orbits the vessel cleanly while aiming at GZ
+        pos: new THREE.Vector3(SITES.jumbo.x - 30, jY + 8.5, SITES.jumbo.z - 14),
+        target: new THREE.Vector3(SITES.jumbo.x + 10, jY + 11.8, SITES.jumbo.z + 16),
+        fov: 42,
+      },
+      sheds: {
+        pos: new THREE.Vector3(SITES.sheds.x + 34, sY + 9.0, SITES.sheds.z + 16),
+        target: new THREE.Vector3(SITES.sheds.x - 8, sY + 12.2, SITES.sheds.z - 18),
+        fov: 42,
+      },
+      town: {
+        // Standing in Engle Junction Main Street, looking up the street toward the Shot Tower
+        pos: new THREE.Vector3(SITES.town.x + 34, wY + 8.2, SITES.town.z - 34),
+        target: new THREE.Vector3(SITES.town.x - 21, wY + 15.0, SITES.town.z + 21),
+        fov: 44,
+      },
+      ranch: {
+        pos: new THREE.Vector3(SITES.ranch.x + 30, rY + 9.5, SITES.ranch.z + 30),
+        target: new THREE.Vector3(SITES.ranch.x - 4, rY + 13.8, SITES.ranch.z - 22),
+        fov: 40,
+      },
+      s10000: {
+        // Perched on the S-10000 bunker berm looking past Oppenheimer & observers (left), Jeep (right), straight to GZ
+        pos: new THREE.Vector3(SITES.s10000.x + 7.2, bY + 6.4, SITES.s10000.z + 3.0),
+        target: new THREE.Vector3(SITES.s10000.x + 3.6, bY + 10.2, SITES.s10000.z - 42.0),
+        fov: 46,
+      },
+      aerial: {
+        pos: new THREE.Vector3(-3600, 2300, 4200),
+        target: new THREE.Vector3(180, 220, 0),
+        fov: 46,
+      },
+    };
+
+    // Apply opening hero shot immediately
+    this.applyPreset('auto', true);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    this.lastFrameMs = performance.now();
+    this.pushHud(true);
+    this.loop(this.lastFrameMs);
+  }
+
+  private markInteracted(): void {
+    if (!this.userHasInteracted) {
+      this.userHasInteracted = true;
+      this._onFirstInteract?.();
+    }
+  }
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    this.width = Math.max(1, this.container.clientWidth);
+    this.height = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = this.width / this.height;
+    this.camera.updateProjectionMatrix();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(this.width, this.height);
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(this.width, this.height);
+    this.bloomPass.resolution.set(
+      Math.max(1, Math.floor(this.width * dpr)),
+      Math.max(1, Math.floor(this.height * dpr))
+    );
+  }
+
+  private pickPersonAt(clientX: number, clientY: number): string | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const x = (clientX - rect.left) / rect.width;
+    const y = (clientY - rect.top) / rect.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+    this.pointerNdc.set(x * 2 - 1, 1 - y * 2);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    return this.people.pick(this.raycaster);
+  }
+
+  private onCanvasPointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    this.pointerDownAt = { x: event.clientX, y: event.clientY };
+    if (this.possessedId) {
+      this.lookDragging = true;
+      this.lastLookX = event.clientX;
+      this.lastLookY = event.clientY;
+      this.renderer.domElement.setPointerCapture(event.pointerId);
+    }
+  };
+
+  private onCanvasPointerMove = (event: PointerEvent): void => {
+    if (this.possessedId) {
+      if (!this.lookDragging) return;
+      this.lookYaw -= (event.clientX - this.lastLookX) * 0.0031;
+      this.lookPitch = clamp(this.lookPitch - (event.clientY - this.lastLookY) * 0.0027, -1.32, 1.32);
+      this.lastLookX = event.clientX;
+      this.lastLookY = event.clientY;
+      return;
+    }
+    if (this.pointerDownAt) return;
+    const id = this.pickPersonAt(event.clientX, event.clientY);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.hoverX = ((event.clientX - rect.left) / rect.width) * 100;
+    this.hoverY = ((event.clientY - rect.top) / rect.height) * 100;
+    this.renderer.domElement.style.cursor = id ? 'pointer' : 'grab';
+    if (id !== this.hoveredPersonId) {
+      this.hoveredPersonId = id;
+      this.pushHud(true);
+    }
+  };
+
+  private onCanvasPointerLeave = (): void => {
+    if (this.possessedId || !this.hoveredPersonId) return;
+    this.hoveredPersonId = null;
+    this.renderer.domElement.style.cursor = 'grab';
+    this.pushHud(true);
+  };
+
+  private onCanvasPointerUp = (event: PointerEvent): void => {
+    if (this.lookDragging) {
+      this.lookDragging = false;
+      if (this.renderer.domElement.hasPointerCapture(event.pointerId)) {
+        this.renderer.domElement.releasePointerCapture(event.pointerId);
+      }
+      this.pointerDownAt = null;
+      return;
+    }
+    const down = this.pointerDownAt;
+    this.pointerDownAt = null;
+    if (!down || this.possessedId || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6) return;
+    const id = this.pickPersonAt(event.clientX, event.clientY);
+    if (id) this.possessPerson(id);
+  };
+
+  private onFirstPersonKeyDown = (event: KeyboardEvent): void => {
+    if (!this.possessedId) return;
+    if (event.code === 'Escape') {
+      event.preventDefault();
+      this.releasePerson();
+      return;
+    }
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown'].includes(event.code)) {
+      event.preventDefault();
+      this.heldKeys.add(event.code);
+    }
+  };
+
+  private onFirstPersonKeyUp = (event: KeyboardEvent): void => {
+    this.heldKeys.delete(event.code);
+  };
+
+  private onWindowBlur = (): void => {
+    this.heldKeys.clear();
+    this.lookDragging = false;
+    this.pointerDownAt = null;
+  };
+
+  public setMovementInput(code: string, pressed: boolean): void {
+    if (!this.possessedId) return;
+    if (pressed) this.heldKeys.add(code);
+    else this.heldKeys.delete(code);
+  }
+
+  public isPossessing(): boolean {
+    return this.possessedId !== null;
+  }
+
+  public possessNearestPerson(): void {
+    if (this.hoveredPersonId) {
+      this.possessPerson(this.hoveredPersonId);
+      return;
+    }
+    let nearest = 'town-messenger';
+    let distance = Infinity;
+    for (const person of PEOPLE_CATALOG) {
+      const eye = this.people.getEye(person.id, this._eyePos);
+      if (!eye) continue;
+      const d = eye.distanceToSquared(this.camera.position);
+      if (d < distance) {
+        distance = d;
+        nearest = person.id;
+      }
+    }
+    // The shortcut jumps to the town's center when no resident is close to the camera.
+    this.possessPerson(distance > 350 * 350 ? 'town-messenger' : nearest);
+  }
+
+  public possessPerson(id: string): void {
+    if (this.possessedId === id) return;
+    if (!this.returnView) {
+      this.returnView = {
+        pos: this.camera.position.clone().sub(this._shakeOffset),
+        target: this.controls.target.clone().sub(this._shakeOffset),
+        fov: this.camera.fov,
+        vantageId: this.activeVantage,
+        autoTrackEngaged: this.autoTrackEngaged,
+      };
+    }
+    if (this.possessedId) this.people.release(this.possessedId);
+    if (!this.people.possess(id)) return;
+
+    this.audio.unlock();
+    this.markInteracted();
+    this.possessedId = id;
+    this.hoveredPersonId = null;
+    this.transition = null;
+    this.heldKeys.clear();
+    this.controls.enabled = false;
+    this.lookYaw = this.people.getYaw(id);
+    this.lookPitch = -0.025;
+    this._shakeOffset.set(0, 0, 0);
+    this.renderer.domElement.style.cursor = 'crosshair';
+    this.camera.fov = 72;
+    this.camera.updateProjectionMatrix();
+    this.updateFirstPersonCamera();
+
+    const arrival = getShockArrivalTime(this.getCameraDistFromGZ());
+    this.shockHitFlag = this.simTime >= arrival;
+    this.shockShakeTimer = -1;
+    this.audio.resetTriggers(this.simTime, arrival);
+    this.pushHud(true);
+  }
+
+  public releasePerson(restoreView = true): void {
+    if (!this.possessedId) return;
+    this.people.release(this.possessedId);
+    this.possessedId = null;
+    this.lookDragging = false;
+    this.heldKeys.clear();
+    this.controls.enabled = true;
+    this.renderer.domElement.style.cursor = 'grab';
+    this._shakeOffset.set(0, 0, 0);
+
+    if (restoreView && this.returnView) {
+      this.camera.position.copy(this.returnView.pos);
+      this.controls.target.copy(this.returnView.target);
+      this.camera.fov = this.returnView.fov;
+      this.activeVantage = this.returnView.vantageId;
+      this.autoTrackEngaged = this.returnView.autoTrackEngaged;
+      this.camera.updateProjectionMatrix();
+      this.controls.update();
+    }
+    this.returnView = null;
+    const arrival = getShockArrivalTime(this.getCameraDistFromGZ());
+    this.shockHitFlag = this.simTime >= arrival;
+    this.shockShakeTimer = -1;
+    this.audio.resetTriggers(this.simTime, arrival);
+    this.pushHud(true);
+  }
+
+  private updateFirstPersonCamera(): void {
+    if (!this.possessedId || !this.people.getEye(this.possessedId, this._eyePos)) return;
+    const flat = Math.cos(this.lookPitch);
+    this._lookDir.set(
+      -Math.sin(this.lookYaw) * flat,
+      Math.sin(this.lookPitch),
+      -Math.cos(this.lookYaw) * flat
+    );
+    this.camera.position.copy(this._eyePos);
+    this.controls.target.copy(this._eyePos).addScaledVector(this._lookDir, 12);
+    this.camera.lookAt(this.controls.target);
+  }
+
+  public togglePlay(): void {
+    this.audio.unlock();
+    this.markInteracted();
+    if (!this.playing && this.simTime >= TIME_MAX - 0.1) {
+      this.setTime(-3.0);
+    }
+    this.playing = !this.playing;
+    if (this.playing) {
+      const dist = this.getCameraDistFromGZ();
+      this.audio.resetTriggers(this.simTime, getShockArrivalTime(dist));
+    }
+    this.pushHud(true);
+  }
+
+  public setPlaying(p: boolean): void {
+    this.audio.unlock();
+    this.playing = p;
+    if (p) {
+      const dist = this.getCameraDistFromGZ();
+      this.audio.resetTriggers(this.simTime, getShockArrivalTime(dist));
+    }
+    this.pushHud(true);
+  }
+
+  public setTime(t: number): void {
+    this.audio.unlock();
+    this.markInteracted();
+    this.simTime = clamp(t, TIME_MIN, TIME_MAX);
+    this.prevSimTime = this.simTime;
+    this.flashWhiteImpulse = 0; // Never blind user while manually scrubbing
+    this.shockShakeTimer = -1;
+    const dist = this.getCameraDistFromGZ();
+    const arrival = getShockArrivalTime(dist);
+    this.shockHitFlag = this.simTime >= arrival;
+    this.audio.resetTriggers(this.simTime, arrival);
+
+    // If Auto-Track is engaged and user scrubs, snap camera smoothly to matching frame
+    if (!this.possessedId && this.activeVantage === 'auto' && this.autoTrackEngaged) {
+      this.computeAutoTrackPose(this.simTime, this._desiredAutoPos, this._desiredAutoTarget);
+      this.camera.position.copy(this._desiredAutoPos);
+      this.controls.target.copy(this._desiredAutoTarget);
+      this.controls.update();
+    }
+    this.pushHud(true);
+  }
+
+  public reset(): void {
+    this.playing = false;
+    this.setTime(-3.0);
+  }
+
+  public setTimeScaleMode(mode: TimeScaleMode): void {
+    this.audio.unlock();
+    this.timeScaleMode = mode;
+    this.pushHud(true);
+  }
+
+  public toggleMute(): void {
+    this.audio.unlock();
+    this.audio.setMuted(!this.audio.isMuted());
+    this.pushHud(true);
+  }
+
+  public setVantage(id: VantageId): void {
+    this.audio.unlock();
+    this.markInteracted();
+    if (this.possessedId) this.releasePerson(false);
+    const instant =
+      this.camera.position.distanceTo(this.presets[id].pos) > 550 ||
+      id === 's10000' ||
+      id === 'aerial';
+    this.applyPreset(id, instant);
+    this.pushHud(true);
+  }
+
+  private applyPreset(id: VantageId, instant: boolean): void {
+    this.activeVantage = id;
+    this.autoTrackEngaged = id === 'auto';
+    const preset = this.presets[id];
+
+    const endPos = preset.pos.clone();
+    const endTarget = preset.target.clone();
+    if (id === 'auto') {
+      this.computeAutoTrackPose(this.simTime, endPos, endTarget);
+    }
+
+    if (instant) {
+      this.transition = null;
+      this.camera.position.copy(endPos);
+      this.controls.target.copy(endTarget);
+      this.camera.fov = preset.fov;
+      this.camera.updateProjectionMatrix();
+      this.controls.update();
+    } else {
+      this.transition = {
+        startPos: this.camera.position.clone(),
+        endPos,
+        startTarget: this.controls.target.clone(),
+        endTarget,
+        startFov: this.camera.fov,
+        endFov: preset.fov,
+        elapsed: 0,
+        duration: 0.65,
+      };
+    }
+
+    // Re-sync shockwave arrival trigger for the new camera station distance
+    const dist = Math.hypot(endPos.x, endPos.z);
+    const arrival = getShockArrivalTime(dist);
+    this.shockHitFlag = this.simTime >= arrival;
+    this.shockShakeTimer = -1;
+    this.audio.resetTriggers(this.simTime, arrival);
+  }
+
+  private computeAutoTrackPose(t: number, outPos: THREE.Vector3, outTarget: THREE.Vector3): void {
+    const gzY = getTerrainHeight(0, 0);
+    if (t <= 0) {
+      // Iconic opening hero framing looking NE across floodlit 100-ft tower toward dawn Oscura Mtns
+      const breathe = this.userHasInteracted ? 0 : Math.sin(this.wallTime * 0.42) * 3.8;
+      outPos.set(-82 + breathe, gzY + 13.5 + Math.cos(this.wallTime * 0.31) * 0.6, 98);
+      outTarget.set(0, gzY + 16.5, 0);
+      return;
+    }
+
+    const blast = evaluateBlastState(t);
+    // Smooth graceful crane retreat keeping fireball (0.1ms–1s) and 10.8 km mushroom cloud framed
+    const earlyDist = Math.max(128, blast.capRadius * 2.85 + 72);
+    const lateDist = blast.fireballTopY * 1.48 + 380;
+    const dist = Math.max(earlyDist, lateDist * smoothstep(0.35, 3.2, t));
+
+    // Gentle orbital sweep staying in the SW quadrant so the eastern dawn stays framed behind the cloud!
+    const az = lerp(Math.atan2(98, -82), Math.atan2(0.85, -0.52), smoothstep(0.0, 120.0, t));
+    const alt = gzY + 13.5 + smoothstep(0.1, 4.0, t) * 45 + blast.fireballTopY * 0.22;
+
+    outPos.set(Math.cos(az) * dist, Math.min(3600, alt), Math.sin(az) * dist);
+    const lookY = lerp(gzY + 20, blast.fireballTopY * 0.46, smoothstep(0.02, 2.5, t));
+    outTarget.set(smoothstep(1400, 8500, lookY) * 140, lookY, 0);
+  }
+
+  private getEffectiveTimeScale(t: number): number {
+    if (this.timeScaleMode === 'auto') return getAutoTimeScale(t);
+    return parseFloat(this.timeScaleMode);
+  }
+
+  private getCameraDistFromGZ(): number {
+    return Math.hypot(this.camera.position.x, this.camera.position.z);
+  }
+
+  private loop = (nowMs: number): void => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const rawDt = Math.min(0.05, Math.max(0.0001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+    this.wallTime += rawDt;
+
+    // 1. Advance simulation time
+    this.prevSimTime = this.simTime;
+    const effScale = this.getEffectiveTimeScale(this.simTime);
+    if (this.playing) {
+      // Sub-step tiny crossing of T = 0 so AUTO mode never leaps past the 0.1–16 ms Fastax era!
+      if (this.prevSimTime <= 0 && this.prevSimTime + rawDt * effScale > 0 && this.timeScaleMode === 'auto') {
+        this.simTime = 0.00012;
+      } else {
+        this.simTime += rawDt * effScale;
+      }
+      if (this.simTime >= TIME_MAX) {
+        this.simTime = TIME_MAX;
+        this.playing = false;
+      }
+    }
+
+    // 2. Evaluate exact Trinity blast physics
+    const blast = evaluateBlastState(this.simTime);
+    const dawnProgress = smoothstep(-10, 180, this.simTime);
+
+    if (this.possessedId) {
+      const forward = Number(this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) -
+        Number(this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown'));
+      const sideways = Number(this.heldKeys.has('KeyD')) - Number(this.heldKeys.has('KeyA'));
+      const moving = forward !== 0 || sideways !== 0;
+      const norm = Math.max(1, Math.hypot(forward, sideways));
+      const speed = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight') ? 2.85 : 1.55;
+      const stride = speed * rawDt / norm;
+      this.people.moveControlled(
+        this.possessedId,
+        (-Math.sin(this.lookYaw) * forward + Math.cos(this.lookYaw) * sideways) * stride,
+        (-Math.cos(this.lookYaw) * forward - Math.sin(this.lookYaw) * sideways) * stride,
+        this.lookYaw,
+        moving
+      );
+    }
+    this.people.update(
+      blast,
+      this.wallTime,
+      rawDt,
+      dawnProgress,
+      this.environment.fogWest,
+      this.environment.fogEast
+    );
+
+    // 3. Trigger crisp, non-blinding detonation flash impulse on forward crossing of T = 0
+    if (this.playing && this.prevSimTime <= 0 && this.simTime > 0) {
+      const dist = this.getCameraDistFromGZ();
+      const prox = clamp(1.0 / (1.0 + dist / 6500), 0.22, 0.55);
+      this.flashWhiteImpulse = 0.85 * prox;
+    }
+    this.flashWhiteImpulse *= Math.exp(-rawDt * 5.2);
+
+    // 4. Camera transition or Auto-Track update
+    // Remove previous frame's seismic shake before updating controls
+    this.camera.position.sub(this._shakeOffset);
+    this.controls.target.sub(this._shakeOffset);
+    this._shakeOffset.set(0, 0, 0);
+
+    if (this.possessedId) {
+      this.updateFirstPersonCamera();
+    } else if (this.transition) {
+      this.transition.elapsed += rawDt;
+      const u = clamp(this.transition.elapsed / this.transition.duration, 0, 1);
+      const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+      this.camera.position.lerpVectors(this.transition.startPos, this.transition.endPos, e);
+      this.controls.target.lerpVectors(this.transition.startTarget, this.transition.endTarget, e);
+      this.camera.fov = lerp(this.transition.startFov, this.transition.endFov, e);
+      this.camera.updateProjectionMatrix();
+      if (u >= 1) this.transition = null;
+    } else if (this.activeVantage === 'auto' && this.autoTrackEngaged) {
+      this.computeAutoTrackPose(this.simTime, this._desiredAutoPos, this._desiredAutoTarget);
+      const rate = 1 - Math.exp(-rawDt * 4.5);
+      this.camera.position.lerp(this._desiredAutoPos, rate);
+      this.controls.target.lerp(this._desiredAutoTarget, rate);
+    }
+
+    if (!this.possessedId) this.controls.update();
+
+    // Prevent camera from dipping beneath desert terrain
+    const groundAtCam = getTerrainHeight(this.camera.position.x, this.camera.position.z);
+    const minEyeHeight = this.possessedId ? 1.24 : 2.0;
+    if (this.camera.position.y < groundAtCam + minEyeHeight) {
+      this.camera.position.y = groundAtCam + minEyeHeight;
+    }
+
+    // Dynamic near plane for razor-sharp depth buffer precision across 0.25 m voxels to 26 km mountains
+    const altAboveGround = Math.max(2.0, this.camera.position.y - groundAtCam);
+    const distToTarget = this.camera.position.distanceTo(this.controls.target);
+    const targetNear = clamp(Math.min(altAboveGround * 0.22, distToTarget * 0.015), 0.35, 16.0);
+    if (Math.abs(this.camera.near - targetNear) / this.camera.near > 0.08) {
+      this.camera.near = targetNear;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // 5. Physically delayed seismic/acoustic shockwave arrival at current camera distance
+    const camDistM = this.getCameraDistFromGZ();
+    const camArrivalS = getShockArrivalTime(camDistM);
+    const camPeakPsi = getPeakOverpressurePsi(camDistM);
+
+    if (this.playing && !this.shockHitFlag && this.simTime >= camArrivalS && this.simTime > 0) {
+      this.shockHitFlag = true;
+      this.shockShakeTimer = 0;
+      this.shockShakeStrength = clamp(Math.log10(1 + camPeakPsi * 4.5) * 0.55, 0.14, 1.35);
+    } else if (this.simTime < camArrivalS) {
+      this.shockHitFlag = false;
+    }
+
+    let shockOpticalPulse = 0;
+    if (this.shockShakeTimer >= 0) {
+      this.shockShakeTimer += rawDt;
+      const env = Math.exp(-this.shockShakeTimer * 2.6) * this.shockShakeStrength;
+      const scale = clamp(distToTarget * 0.0085, 0.28, 3.8);
+      if (env > 0.004) {
+        this._shakeOffset.set(
+          Math.sin(this.shockShakeTimer * 57.0) * env * scale,
+          Math.cos(this.shockShakeTimer * 43.0) * env * scale * 1.15,
+          Math.sin(this.shockShakeTimer * 68.0 + 1.4) * env * scale * 0.65
+        );
+        shockOpticalPulse = Math.exp(-this.shockShakeTimer * 7.5) * Math.min(1.0, this.shockShakeStrength * 1.4);
+      } else {
+        this.shockShakeTimer = -1;
+      }
+    }
+    this.camera.position.add(this._shakeOffset);
+    this.controls.target.add(this._shakeOffset);
+    this.camera.updateMatrixWorld();
+
+    // 6. Update audio
+    this.audio.update(this.simTime, this.playing, effScale, camDistM, camArrivalS, camPeakPsi);
+
+    // 7. Update 3D world subsystems
+    this.environment.update(blast, this.wallTime, this.camera.position, dawnProgress);
+    this.terrain.update(
+      blast,
+      dawnProgress,
+      this.environment.fogWest,
+      this.environment.fogEast,
+      this.environment.fogZenith
+    );
+    this.structures.update(
+      blast,
+      this.wallTime,
+      dawnProgress,
+      this.environment.fogWest,
+      this.environment.fogEast
+    );
+    this.town.update(blast, this.wallTime, dawnProgress);
+    this.detonation.update(
+      blast,
+      dawnProgress,
+      this.environment.fogWest,
+      this.environment.fogEast,
+      this.environment.fogZenith,
+      this.camera.position
+    );
+
+    // 8. Virtual Fastax neutral-density auto-exposure so close-up 16 ms blisters stay crisp without glare
+    const proxRadiant = blast.flashIntensity / (1.0 + camDistM / 3200);
+    const targetExposure = clamp(1.02 / (1.0 + proxRadiant * 0.82), 0.44, 1.08);
+    this.smoothedExposure = lerp(this.smoothedExposure, targetExposure, 1 - Math.exp(-rawDt * 6.0));
+
+    this.bloomPass.strength = clamp(0.20 + blast.flashIntensity * 0.16, 0.18, 0.42);
+    this.filmPass.uniforms.uExposure.value = this.smoothedExposure;
+    this.filmPass.uniforms.uFlashWhite.value = this.flashWhiteImpulse;
+    this.filmPass.uniforms.uFlashTint.value.setRGB(
+      lerp(1.0, blast.flashRGB[0], 0.45),
+      lerp(1.0, blast.flashRGB[1], 0.45),
+      lerp(1.0, blast.flashRGB[2], 0.45)
+    );
+    this.filmPass.uniforms.uGrainTime.value = this.wallTime % 100.0;
+    this.filmPass.uniforms.uShockWave.value = shockOpticalPulse;
+
+    // 9. Render
+    this.composer.render();
+
+    // 10. Throttled HUD snapshot push (~25 Hz)
+    if (nowMs - this.lastHudPushMs >= 40) {
+      this.lastHudPushMs = nowMs;
+      this.pushHud(false, shockOpticalPulse);
+    }
+  };
+
+  private pushHud(force: boolean, shockPulse = 0): void {
+    if (force) this.lastHudPushMs = performance.now();
+    const blast = evaluateBlastState(this.simTime);
+    const camDistM = this.getCameraDistFromGZ();
+    const camArrivalS = getShockArrivalTime(camDistM);
+    const camPeakPsi = getPeakOverpressurePsi(camDistM);
+
+    // Project 3D landmark pins cleanly into screen percentages
+    const pins: ProjectedPin[] = LANDMARK_LIST.map((site) => {
+      const sy = getTerrainHeight(site.x, site.z) + site.heightOffsetM;
+      this._proj.set(site.x, sy, site.z);
+      const distToCam = this.camera.position.distanceTo(this._proj);
+      this._proj.project(this.camera);
+      const inFront = this._proj.z >= -1 && this._proj.z <= 1;
+      const xPct = (this._proj.x * 0.5 + 0.5) * 100;
+      const yPct = (-this._proj.y * 0.5 + 0.5) * 100;
+      const onScreen = inFront && xPct > 3 && xPct < 97 && yPct > 6 && yPct < 88;
+      // Hide pin if right on top of camera or obscured by blinding peak flash
+      const tooClose = distToCam < 22;
+      const distFade = clamp(1.0 - (distToCam - 18000) / 14000, 0.35, 1.0);
+      const flashFade = 1.0 - clamp(this.flashWhiteImpulse * 1.4, 0, 0.92);
+      // Hide GZ Tower pin once engulfed by huge mushroom cloud unless looking closely at crater
+      const hideGZ = site.id === 'gz' && blast.detonated && this.simTime < 12 && distToCam > 180;
+
+      let status: ProjectedPin['status'] = 'intact';
+      let sublabel = site.distanceM < 10 ? '0 m' : site.distanceM >= 1000 ? `${(site.distanceM / 1000).toFixed(1)} km` : `${Math.round(site.distanceM)} m`;
+      if (site.id === 'oscura') {
+        status = 'landmark';
+      } else if (site.id === 'gz') {
+        if (blast.detonated && this.simTime > 0.002) {
+          status = 'vaporized';
+          sublabel = 'TRINITITE CRATER';
+        }
+      } else if (this.simTime >= site.arrivalS) {
+        status = 'hit';
+        sublabel = `${sublabel} · ${site.peakPsi.toFixed(site.peakPsi >= 10 ? 0 : 1)} PSI`;
+      } else if (blast.detonated) {
+        const eta = Math.max(0, site.arrivalS - this.simTime);
+        sublabel = `${sublabel} · −${eta.toFixed(1)}s`;
+      }
+
+      return {
+        id: site.id,
+        label: site.shortLabel,
+        sublabel,
+        x: xPct,
+        y: yPct,
+        visible: onScreen && !tooClose && !hideGZ,
+        opacity: distFade * flashFade,
+        status,
+      };
+    });
+
+    const camInsideFireball =
+      blast.detonated &&
+      this.simTime < 4.0 &&
+      this._proj.set(0, blast.capCenterY, 0).distanceTo(this.camera.position) < blast.capRadius * 0.92;
+
+    const possessed = PEOPLE_CATALOG.find((person) => person.id === this.possessedId);
+    const hovered = this.possessedId
+      ? null
+      : PEOPLE_CATALOG.find((person) => person.id === this.hoveredPersonId);
+
+    this._onHudUpdate({
+      t: this.simTime,
+      playing: this.playing,
+      timeScaleMode: this.timeScaleMode,
+      effectiveTimeScale: this.getEffectiveTimeScale(this.simTime),
+      vantageId: this.activeVantage,
+      autoTrackEngaged: this.autoTrackEngaged,
+      phaseLabel: blast.phaseLabel,
+      phaseCode: blast.phaseCode,
+      detonated: blast.detonated,
+      fireballRadiusM: blast.fireballRadius,
+      temperatureK: blast.temperatureK,
+      shockRadiusM: blast.shockRadius,
+      shockMach: blast.shockMach,
+      cloudTopM: blast.detonated ? blast.fireballTopY : 0,
+      cameraDistM: camDistM,
+      cameraArrivalS: camArrivalS,
+      cameraPeakPsi: camPeakPsi,
+      shockHitCamera: this.shockHitFlag,
+      shockImpactFlash: shockPulse,
+      cameraInsideFireball: camInsideFireball,
+      possessedId: possessed?.id ?? null,
+      possessedName: possessed?.name ?? null,
+      possessedSite: possessed?.site ?? null,
+      hoveredPerson: hovered
+        ? { id: hovered.id, name: hovered.name, x: this.hoverX, y: this.hoverY }
+        : null,
+      muted: this.audio.isMuted(),
+      pins,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    this.resizeObserver.disconnect();
+    this.renderer.domElement.removeEventListener('pointerdown', this.onCanvasPointerDown);
+    this.renderer.domElement.removeEventListener('pointermove', this.onCanvasPointerMove);
+    this.renderer.domElement.removeEventListener('pointerleave', this.onCanvasPointerLeave);
+    window.removeEventListener('pointerup', this.onCanvasPointerUp);
+    window.removeEventListener('pointercancel', this.onCanvasPointerUp);
+    window.removeEventListener('keydown', this.onFirstPersonKeyDown);
+    window.removeEventListener('keyup', this.onFirstPersonKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
+    this.heldKeys.clear();
+    this.controls.dispose();
+    this.audio.dispose();
+    this.composer.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
