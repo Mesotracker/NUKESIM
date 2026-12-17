@@ -14,6 +14,7 @@ import {
 } from './physics';
 import { getTerrainHeight } from './terrain';
 import { VoxelBuilder } from './voxelBuilder';
+import { RegionBurnSummary } from './fire';
 
 const CO_TOWN_VERT = /* glsl */ `
   attribute vec3 color;
@@ -33,9 +34,12 @@ const CO_TOWN_VERT = /* glsl */ `
 `;
 
 const CO_TOWN_FRAG = /* glsl */ `
+  uniform float uWallTime;
   uniform float uThermalDose;
   uniform float uAblateRadius;
   uniform float uScorchRadius;
+  uniform vec2 uTownCenters[4];
+  uniform vec4 uTownFire[4]; // x: fireHeat, y: firestormHeat, z: burnChar, w: smolderGlow
   uniform vec3 uBurstOrigin;
   uniform vec3 uFireballPos;
   uniform vec3 uFireballColor;
@@ -49,6 +53,12 @@ const CO_TOWN_FRAG = /* glsl */ `
   varying vec3 vNormal;
   varying vec3 vWorldPos;
   varying float vDist;
+
+  float hash13(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+  }
 
   void main() {
     float ablateGlow = 0.0;
@@ -68,10 +78,33 @@ const CO_TOWN_FRAG = /* glsl */ `
     float scorch = (1.0 - smoothstep(uScorchRadius * 0.45, max(uScorchRadius * 1.15, 2400.0), rGZ)) * uThermalDose * 0.52 * facing;
     albedo = mix(albedo, albedo * vec3(0.28, 0.23, 0.20), scorch);
 
+    // Resolve local town burn & firestorm parameters
+    vec4 townFire = vec4(0.0);
+    for (int i = 0; i < 4; i++) {
+      float dTown = length(vWorldPos.xz - uTownCenters[i]);
+      if (dTown < 220.0) {
+        float w = 1.0 - smoothstep(95.0, 215.0, dTown);
+        townFire = max(townFire, uTownFire[i] * w);
+      }
+    }
+
+    vec3 voxCell = floor(vWorldPos * 1.1);
+    float charNoise = hash13(voxCell);
+    float charPatch = clamp(townFire.z * (0.58 + 0.54 * charNoise), 0.0, 0.92);
+    albedo = mix(albedo, albedo * vec3(0.11, 0.09, 0.08), charPatch);
+
     vec3 skyAmb = mix(vec3(0.14, 0.20, 0.34), vec3(0.22, 0.29, 0.43), uDawnProgress);
     vec3 lighting = mix(vec3(0.09, 0.075, 0.065), skyAmb, N.y * 0.5 + 0.5) * 1.45;
     vec3 dawnDir = normalize(vec3(0.92, 0.28, -0.28));
     lighting += vec3(1.0, 0.60, 0.36) * max(0.0, dot(N, dawnDir)) * mix(0.34, 0.62, uDawnProgress);
+
+    float fireTot = clamp(townFire.x + townFire.y * 0.78, 0.0, 1.5);
+    if (fireTot > 0.01) {
+      float flicker = 0.76 + 0.24 * sin(uWallTime * 9.2 + vWorldPos.x * 0.16 + vWorldPos.z * 0.21)
+        * cos(uWallTime * 5.4 + charNoise * 6.28);
+      float wallBounce = mix(0.45, 1.0, clamp(1.0 - abs(N.y) * 0.55, 0.25, 1.0));
+      lighting += vec3(1.0, 0.40, 0.08) * fireTot * flicker * wallBounce * 1.38;
+    }
 
     if (uFlashIntensity > 0.001) {
       vec3 toB = uFireballPos - vWorldPos;
@@ -84,7 +117,14 @@ const CO_TOWN_FRAG = /* glsl */ `
       lighting += vec3(0.54, 0.28, 0.88) * uVioletGlow * (0.25 + 0.75 * ndl) * atten * 0.68;
     }
 
-    vec3 col = albedo * lighting + vec3(1.0, 0.88, 0.68) * ablateGlow;
+    vec3 emberGlow = vec3(0.0);
+    if (townFire.w > 0.01) {
+      float coalMask = smoothstep(0.50, 0.90, charNoise) * smoothstep(-0.2, 1.4, vWorldPos.y);
+      float pulse = 0.68 + 0.32 * sin(uWallTime * 2.5 + charNoise * 13.0);
+      emberGlow = vec3(1.0, 0.25, 0.03) * coalMask * townFire.w * pulse * 1.35;
+    }
+
+    vec3 col = albedo * lighting + emberGlow + vec3(1.0, 0.88, 0.68) * ablateGlow;
 
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
@@ -136,7 +176,12 @@ interface CoTownRecord {
 
 export interface ColoradoTownsSystem {
   group: THREE.Group;
-  update: (blast: BlastState, wallTime: number, dawnProgress: number) => void;
+  update: (
+    blast: BlastState,
+    wallTime: number,
+    dawnProgress: number,
+    townBurns?: RegionBurnSummary[]
+  ) => void;
   setYield: (yieldKt: number) => void;
   dispose: () => void;
 }
@@ -151,9 +196,26 @@ export function createColoradoTownsSystem(
   let activeYieldKt = initialYieldKt;
 
   const uniforms = {
+    uWallTime: { value: 0 },
     uThermalDose: { value: 0 },
     uAblateRadius: { value: 0 },
     uScorchRadius: { value: 740 },
+    uTownCenters: {
+      value: [
+        new THREE.Vector2(SITES.co_starkville.x, SITES.co_starkville.z),
+        new THREE.Vector2(SITES.co_salida.x, SITES.co_salida.z),
+        new THREE.Vector2(SITES.co_silverton.x, SITES.co_silverton.z),
+        new THREE.Vector2(SITES.co_trinidad.x, SITES.co_trinidad.z),
+      ],
+    },
+    uTownFire: {
+      value: [
+        new THREE.Vector4(0, 0, 0, 0),
+        new THREE.Vector4(0, 0, 0, 0),
+        new THREE.Vector4(0, 0, 0, 0),
+        new THREE.Vector4(0, 0, 0, 0),
+      ],
+    },
     uBurstOrigin: { value: new THREE.Vector3(0, BURST_HEIGHT_M, 0) },
     uFireballPos: { value: new THREE.Vector3(0, 120, 0) },
     uFireballColor: { value: new THREE.Color(1, 0.96, 0.88) },
@@ -674,13 +736,19 @@ export function createColoradoTownsSystem(
   const _up = new THREE.Vector3(0, 1, 0);
   const _lit = new THREE.Color();
 
-  const update = (blast: BlastState, wallTime: number, dawnProgress: number) => {
+  const update = (
+    blast: BlastState,
+    wallTime: number,
+    dawnProgress: number,
+    townBurns?: RegionBurnSummary[]
+  ) => {
     if (Math.abs(blast.yieldKt - activeYieldKt) > 1e-4) {
       setYield(blast.yieldKt);
     }
 
     const t = blast.t;
     const ablateR = blast.detonated && blast.yieldKt > 30 ? blast.earlyFireballRadius * 1.02 : 0;
+    uniforms.uWallTime.value = wallTime;
     uniforms.uThermalDose.value = blast.thermalDose;
     uniforms.uAblateRadius.value = ablateR;
     uniforms.uScorchRadius.value = blast.scorchRadius;
@@ -689,6 +757,15 @@ export function createColoradoTownsSystem(
     uniforms.uFlashIntensity.value = blast.flashIntensity;
     uniforms.uVioletGlow.value = blast.violetGlow;
     uniforms.uDawnProgress.value = dawnProgress;
+    for (let i = 0; i < 4; i++) {
+      const b = townBurns?.[i];
+      uniforms.uTownFire.value[i].set(
+        b?.fireHeat ?? 0,
+        b?.firestormHeat ?? 0,
+        b?.burnChar ?? 0,
+        b?.smolderGlow ?? 0
+      );
+    }
 
     for (let ti = 0; ti < towns.length; ti++) {
       const tw = towns[ti];
@@ -823,8 +900,6 @@ export function createColoradoTownsSystem(
     }
     debrisMesh.visible = anyActive;
     if (anyActive) debrisMesh.instanceMatrix.needsUpdate = true;
-
-    void wallTime;
   };
 
   const dispose = () => {

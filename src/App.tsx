@@ -128,6 +128,13 @@ const INITIAL_HUD: HudSnapshot = {
     vaporized: 0,
   },
   peopleStates: {},
+  fire: {
+    activeFireCount: 0,
+    firestormCount: 0,
+    firestormNames: [],
+    forestBurnIntensity: 0,
+    wildfireReachM: 0,
+  },
   flightActive: false,
   flightCamMode: 'chase',
   planeAltitudeM: 0,
@@ -816,6 +823,24 @@ export function App() {
                   value={`${hud.casualties.alive} OK · ${hud.casualties.injured} INJ · ${hud.casualties.dead + hud.casualties.vaporized} KIA`}
                   highlight={casualtyCount > 0 ? 'text-orange-300' : 'text-emerald-300'}
                 />
+                {hud.fire.activeFireCount > 0 && (
+                  <TelemetryRow
+                    label="FIRES"
+                    value={
+                      hud.fire.firestormCount > 0
+                        ? `${hud.fire.activeFireCount} ZONES · ${hud.fire.firestormCount} STORM${hud.fire.firestormCount > 1 ? 'S' : ''}`
+                        : `${hud.fire.activeFireCount} ACTIVE`
+                    }
+                    highlight={hud.fire.firestormCount > 0 ? 'text-orange-300 font-semibold' : 'text-amber-200'}
+                  />
+                )}
+                {hud.fire.wildfireReachM > 0 && hud.fire.forestBurnIntensity > 0.02 && (
+                  <TelemetryRow
+                    label="WILDFIRE R"
+                    value={formatDistance(hud.fire.wildfireReachM)}
+                    accent={hud.fire.forestBurnIntensity > 0.35}
+                  />
+                )}
               </>
             )}
           </div>
@@ -921,6 +946,12 @@ export function App() {
                 SILENT FLASH · SHOCKWAVE IN {shockEta.toFixed(1)} s
               </div>
             )}
+
+          {hud.detonated && hud.fire.firestormCount > 0 && hud.shockImpactFlash <= 0.08 && (
+            <div className="hud-glass-subtle px-2.5 py-1 rounded-full border-orange-400/45 bg-orange-500/15 font-mono-tech text-[10px] tracking-[0.12em] text-orange-200">
+              FIRESTORM · {hud.fire.firestormNames.slice(0, 2).join(' · ')}
+            </div>
+          )}
 
           {hud.cameraInsideFireball && (
             <button

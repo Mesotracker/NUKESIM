@@ -7,6 +7,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { TrinityAudio } from './audio';
 import { DetonationSystem, createDetonationSystem } from './detonation';
 import { EnvironmentSystem, createEnvironmentSystem } from './environment';
+import { FireSystem, FireTelemetry, createFireSystem } from './fire';
 import {
   BURST_HEIGHT_M,
   MAP_OPTIONS,
@@ -259,6 +260,7 @@ export interface HudSnapshot {
   hoveredPerson: HoveredPerson | null;
   casualties: CasualtySummary;
   peopleStates: Record<string, PersonRuntimeState>;
+  fire: FireTelemetry;
 
   // Flyable B-29 aircraft state
   flightActive: boolean;
@@ -331,6 +333,7 @@ export class TrinityEngine {
   private highway: HighwaySystem;
   private coloradoTowns: ColoradoTownsSystem;
   private people: PeopleSystem;
+  private fire: FireSystem;
   private detonation: DetonationSystem;
   private environment: EnvironmentSystem;
   private audio: TrinityAudio;
@@ -526,6 +529,9 @@ export class TrinityEngine {
 
     this.people = createPeopleSystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.people.group);
+
+    this.fire = createFireSystem(this.activeMapId, initialYieldKt);
+    this.scene.add(this.fire.group);
 
     this.detonation = createDetonationSystem(
       this.structures.guyWireAnchors,
@@ -1286,6 +1292,7 @@ export class TrinityEngine {
     const yKt = getYieldConfig(yieldId).yieldKt;
 
     this.detonation.setYield(yKt);
+    this.fire.setYield(yKt);
     this.structures.setYield(yKt);
     this.town.setYield(yKt);
     this.highway.setYield(yKt);
@@ -1314,6 +1321,7 @@ export class TrinityEngine {
     if (this.possessedId) this.releasePerson(false);
 
     this.scene.remove(this.detonation.group);
+    this.scene.remove(this.fire.group);
     this.scene.remove(this.people.group);
     this.scene.remove(this.coloradoTowns.group);
     this.scene.remove(this.highway.group);
@@ -1323,6 +1331,7 @@ export class TrinityEngine {
     this.scene.remove(this.environment.group);
 
     this.detonation.dispose();
+    this.fire.dispose();
     this.people.dispose();
     this.coloradoTowns.dispose();
     this.highway.dispose();
@@ -1349,6 +1358,8 @@ export class TrinityEngine {
     this.scene.add(this.coloradoTowns.group);
     this.people = createPeopleSystem(mapId, yKt);
     this.scene.add(this.people.group);
+    this.fire = createFireSystem(mapId, yKt);
+    this.scene.add(this.fire.group);
     this.detonation = createDetonationSystem(this.structures.guyWireAnchors, mapId, yKt);
     this.scene.add(this.detonation.group);
 
@@ -1765,13 +1776,22 @@ export class TrinityEngine {
 
     // 7. Update 3D world subsystems
     this.environment.update(blast, this.wallTime, this.camera.position, dawnProgress);
+    this.fire.update(
+      blast,
+      this.wallTime,
+      dawnProgress,
+      this.environment.fogWest,
+      this.environment.fogEast,
+      this.environment.fogZenith
+    );
     this.terrain.update(
       blast,
       dawnProgress,
       this.environment.fogWest,
       this.environment.fogEast,
       this.environment.fogZenith,
-      this.wallTime
+      this.wallTime,
+      this.fire.getForestFireState()
     );
     let flightOverride: B29FlightOverride | null = null;
     if (this.flightActive) {
@@ -1790,9 +1810,14 @@ export class TrinityEngine {
       this.environment.fogEast,
       flightOverride
     );
-    this.town.update(blast, this.wallTime, dawnProgress);
+    this.town.update(blast, this.wallTime, dawnProgress, this.fire.getRegionBurnState('town'));
     this.highway.update(blast, this.wallTime, dawnProgress);
-    this.coloradoTowns.update(blast, this.wallTime, dawnProgress);
+    this.coloradoTowns.update(blast, this.wallTime, dawnProgress, [
+      this.fire.getRegionBurnState('co_starkville'),
+      this.fire.getRegionBurnState('co_salida'),
+      this.fire.getRegionBurnState('co_silverton'),
+      this.fire.getRegionBurnState('co_trinidad'),
+    ]);
     this.detonation.update(
       blast,
       dawnProgress,
@@ -1976,6 +2001,7 @@ export class TrinityEngine {
         : null,
       casualties: this.people.getCasualtySummary(),
       peopleStates,
+      fire: this.fire.getTelemetry(),
       flightActive: this.flightActive,
       flightCamMode: this.flightCamMode,
       planeAltitudeM: this.flightActive ? Math.max(0, this.planePos.y - planeGroundY) : 0,
@@ -2017,6 +2043,7 @@ export class TrinityEngine {
     this.recQuadGeo.dispose();
     this.recQuadMat.dispose();
     this.detonation.dispose();
+    this.fire.dispose();
     this.people.dispose();
     this.coloradoTowns.dispose();
     this.highway.dispose();

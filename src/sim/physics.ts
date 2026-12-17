@@ -209,6 +209,29 @@ export function getPeakOverpressurePsi(distanceM: number, yieldKt = YIELD_KT): n
 }
 
 /**
+ * Radiant thermal fluence Q (cal/cm²) at horizontal distance d (meters),
+ * accounting for 35% thermal partition (1 kt = 10^12 cal), ~28 km Jornada clear-air transmittance,
+ * and near-surface ground-scatter reflection.
+ */
+export function getThermalFluenceCalCm2(distanceM: number, yieldKt = YIELD_KT): number {
+  const slantM = Math.max(25, Math.hypot(distanceM, BURST_HEIGHT_M));
+  const slantCm = slantM * 100.0;
+  const totalCal = Math.max(0.001, yieldKt) * 1.0e12 * 0.35 * 1.18;
+  const transmittance = Math.exp(-slantM / 28000.0);
+  return (totalCal / (4.0 * Math.PI * slantCm * slantCm)) * transmittance;
+}
+
+/**
+ * Cumulative fraction [0..1] of the second thermal pulse delivered by simulation time t (seconds).
+ */
+export function getThermalPulseFraction(t: number, yieldKt = YIELD_KT): number {
+  if (t <= 0) return 0;
+  const thermalScale = clamp(Math.pow(Math.max(0.001, yieldKt) / YIELD_KT, 0.42), 0.14, 7.5);
+  const tEff = t / thermalScale;
+  return smoothstep(0.035, 1.35, tEff);
+}
+
+/**
  * Approximate blackbody-inspired luminous RGB tint [0..1] for apparent fireball temperature (K).
  */
 export function temperatureToRGB(kelvin: number): [number, number, number] {

@@ -13,6 +13,7 @@ import {
   smoothstep,
 } from './physics';
 import { VoxelBuilder } from './voxelBuilder';
+import type { ForestFireState } from './fire';
 
 const _tmpCol = new THREE.Color();
 
@@ -1099,6 +1100,10 @@ const TERRAIN_FRAG = /* glsl */ `
   uniform float uThermalDose;
   uniform float uShockRadius;
   uniform float uShockAlpha;
+  uniform float uWildfireRadius;
+  uniform float uForestBurn;
+  uniform float uForestSmolder;
+  uniform float uValleyFloor;
   uniform float uFloodlightsOn;
   uniform float uDawnProgress;
 
@@ -1216,6 +1221,19 @@ const TERRAIN_FRAG = /* glsl */ `
         moltenCol = mix(moltenCol, vec3(1.28, 1.22, 1.08), smoothstep(0.72, 1.0, heat));
         emissive += moltenCol * pow(max(0.0001, heat), 1.35) * 2.4;
       }
+
+      // Wildfire burned ground charcoal & smoldering ember veins in timbered terrain
+      if (uWildfireRadius > 90.0 && (uForestBurn > 0.01 || uForestSmolder > 0.01)) {
+        float wfN = vnoise(vWorldPos.xz * 0.012);
+        float wfDist = rGZ + (wfN - 0.5) * 140.0;
+        float burnZone = smoothstep(cRad * 1.1, cRad * 1.6, rGZ) * (1.0 - smoothstep(uWildfireRadius * 0.72, uWildfireRadius * 1.08, wfDist));
+        float patchMask = smoothstep(0.32, 0.76, wfN) * burnZone * mix(0.28, 0.88, uValleyFloor);
+        float sootAmt = patchMask * clamp(uForestBurn * 0.65 + uForestSmolder * 0.85, 0.0, 0.92);
+        albedo = mix(albedo, vec3(0.055, 0.048, 0.044), sootAmt);
+        float coalVeins = smoothstep(0.76, 0.96, vnoise(vWorldPos.xz * 0.28) + (cellNoise - 0.5) * 0.35);
+        float coalGlow = coalVeins * patchMask * clamp(uForestBurn * 0.7 + uForestSmolder * 0.9, 0.0, 1.0) * (0.65 + 0.35 * sin(uTime * 2.6 + wfN * 14.0));
+        emissive += vec3(1.0, 0.28, 0.04) * coalGlow * 1.05;
+      }
     }
 
     // Travelling radial Mach-stem shockwave ring
@@ -1303,7 +1321,8 @@ export interface TerrainSystem {
     fogWest: THREE.Color,
     fogEast: THREE.Color,
     fogZenith: THREE.Color,
-    wallTime?: number
+    wallTime?: number,
+    forestFire?: ForestFireState
   ) => void;
   dispose: () => void;
 }
@@ -1328,6 +1347,10 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     uThermalDose: { value: 0 },
     uShockRadius: { value: 0 },
     uShockAlpha: { value: 0 },
+    uWildfireRadius: { value: 0 },
+    uForestBurn: { value: 0 },
+    uForestSmolder: { value: 0 },
+    uValleyFloor: { value: isValley ? 1.0 : 0.0 },
     uFloodlightsOn: { value: 1 },
     uDawnProgress: { value: 0 },
     uFireballPos: { value: new THREE.Vector3(0, 29, 0) },
@@ -1526,8 +1549,14 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   // ---- Instanced Microvoxel Flora (Creosote/Yucca/Rocks OR Forested Trees) ----
   const scrubUniforms = {
     uWallTime: { value: 0 },
+    uSimTime: uniforms.uTime,
     uShockRadius: uniforms.uShockRadius,
     uScorchRadius: uniforms.uScorchRadius,
+    uWildfireRadius: uniforms.uWildfireRadius,
+    uDirectIgniteRadius: { value: 0 },
+    uForestBurn: uniforms.uForestBurn,
+    uForestStorm: { value: 0 },
+    uForestSmolder: uniforms.uForestSmolder,
     uBlowdownRadius: { value: 760 },
     uDamageRadius: { value: 1850 },
     uGustRadius: { value: 5200 },
@@ -1973,8 +2002,14 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       attribute float aYaw;
       attribute vec2 aSeed;
       uniform float uWallTime;
+      uniform float uSimTime;
       uniform float uShockRadius;
       uniform float uScorchRadius;
+      uniform float uWildfireRadius;
+      uniform float uDirectIgniteRadius;
+      uniform float uForestBurn;
+      uniform float uForestStorm;
+      uniform float uForestSmolder;
       uniform float uBlowdownRadius;
       uniform float uDamageRadius;
       uniform float uGustRadius;
@@ -2012,12 +2047,25 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         );
         float gustMask = 1.0 - smoothstep(uGustRadius * 0.48, uGustRadius * 1.28, rGZ);
 
-        // Supersonic blast wind strips & shears needles/leaves downwind
-        float stripAmt = passed * isFoliage * clamp(snapMask * 0.90 + heavyMask * 0.62 + gustMask * 0.18, 0.0, 0.92);
+        // Wildfire & thermal ignition reach per tree
+        float ignThreshScale = 0.78 + aSeed.x * 0.44;
+        float thermalIgnited = (1.0 - smoothstep(uDirectIgniteRadius * ignThreshScale * 0.8, uDirectIgniteRadius * ignThreshScale * 1.15, rGZ)) *
+                               step(20.0, uDirectIgniteRadius) * uThermalDose;
+        float wildfireMask = (1.0 - smoothstep(uWildfireRadius * (0.75 + aSeed.y * 0.35), uWildfireRadius * (1.02 + aSeed.y * 0.35), rGZ)) *
+                             step(40.0, uWildfireRadius) * smoothstep(2.0, 22.0, uSimTime);
+        float fireConsumed = max(thermalIgnited, wildfireMask) * smoothstep(14.0, 290.0, max(0.0, uSimTime - 6.0));
+
+        // Supersonic blast wind + wildfire consumption strips & shrinks burned foliage crowns down to blackened limbs
+        float stripAmt = clamp(
+          passed * isFoliage * clamp(snapMask * 0.90 + heavyMask * 0.62 + gustMask * 0.18, 0.0, 0.92) +
+          isFoliage * fireConsumed * 0.58,
+          0.0,
+          0.95
+        );
         vec3 localP = position * aScale * (1.0 - vaporized);
         if (isFoliage > 0.5) {
-          localP.xz *= (1.0 - stripAmt * (0.72 + 0.22 * aSeed.y));
-          localP.y = mix(localP.y, position.y * aScale.y * 0.84, stripAmt * 0.40);
+          localP.xz *= (1.0 - stripAmt * (0.74 + 0.20 * aSeed.y));
+          localP.y = mix(localP.y, position.y * aScale.y * 0.82, stripAmt * 0.42);
         }
 
         // Rotate around Y
@@ -2026,9 +2074,11 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         vec3 pr = vec3(localP.x * cs - localP.z * sn, localP.y, localP.x * sn + localP.z * cs);
         vec3 nr = vec3(normal.x * cs - normal.z * sn, normal.y, normal.x * sn + normal.z * cs);
 
-        // Subtle ambient valley wind sway before shock arrival
+        // Ambient valley wind sway + cyclonic firestorm wind buffeting when forest firestorm is active
         float ambientBreeze = sin(uWallTime * 1.35 + aOffset.x * 0.025 + aSeed.x * 6.283) * 0.022 * (1.0 - passed * 0.8);
-        pr.x += ambientBreeze * pr.y;
+        float stormWind = sin(uWallTime * 4.8 + aSeed.x * 19.0 + aOffset.z * 0.03) * uForestStorm * wildfireMask * 0.068;
+        pr.x += (ambientBreeze + stormWind) * pr.y;
+        pr.z += cos(uWallTime * 4.2 + aSeed.y * 17.0) * uForestStorm * wildfireMask * 0.045 * pr.y;
 
         // Radial blast direction with natural terrain scatter
         vec2 outDir = rGZ > 0.1 ? aOffset.xz / rGZ : vec2(1.0, 0.0);
@@ -2072,29 +2122,34 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         }
 
         vec3 wp = aOffset + pr;
-        // Directional thermal charring & pre-shock canopy pyrolysis
+        // Directional thermal charring + wildfire soot consumption
         float gzFacing = clamp(dot(normalize(nr.xz + vec2(0.0001)), -outDir) * 0.65 + 0.35, 0.0, 1.0);
         float scorch = (1.0 - smoothstep(uScorchRadius * 0.28, uScorchRadius * 1.48, rGZ)) * uThermalDose;
-        float fireZone = (1.0 - smoothstep(uScorchRadius * 0.18, uScorchRadius * 0.94, rGZ)) * uThermalDose;
+        float totalChar = clamp(max(scorch * (0.55 + 0.45 * isFoliage) * (0.45 + 0.55 * gzFacing), fireConsumed * 0.92), 0.0, 0.96);
         vec3 baseCol = color * mix(vec3(1.0), aTint, isFoliage);
-        vec3 charCol = mix(vec3(0.11, 0.085, 0.065), vec3(0.055, 0.048, 0.045), isFoliage);
-        vColor = mix(
-          baseCol,
-          charCol,
-          clamp(scorch * (0.55 + 0.45 * isFoliage) * (0.45 + 0.55 * gzFacing), 0.0, 0.94)
-        );
+        vec3 charCol = mix(vec3(0.09, 0.072, 0.058), vec3(0.042, 0.038, 0.036), isFoliage);
+        vColor = mix(baseCol, charCol, totalChar);
 
-        float flicker = 0.78 + 0.22 * sin(uWallTime * 11.0 + aSeed.x * 37.0 + aSeed.y * 19.0);
+        // Multi-stage tree fire emission:
+        // 1) Pre-shock canopy flashover (flickering yellow-orange on GZ-facing crown)
+        // 2) Blast snuff knockdown when supersonic shock wave slams through
+        // 3) Re-ignited long-burning wildfire & firestorm trunk/crown blaze + cherry-red smoldering wood coals
+        float flicker = 0.72 + 0.28 * sin(uWallTime * 11.5 + aSeed.x * 37.0 + aSeed.y * 19.0);
         float preShockFire =
-          fireZone * isFoliage * (1.0 - passed * 0.88) * (0.45 + 0.55 * gzFacing) * flicker;
-        float postShockEmber =
-          fireZone *
-          (0.22 + 0.35 * (1.0 - isFoliage)) *
-          passed *
-          (1.0 - smoothstep(uScorchRadius * 0.65, uScorchRadius * 1.15, rGZ));
+          thermalIgnited * isFoliage * (1.0 - passed * 0.85) * (0.42 + 0.58 * gzFacing) * flicker;
+        float longBurnEnvelope = smoothstep(5.0, 22.0, uSimTime) * (1.0 - smoothstep(260.0, 580.0, uSimTime) * 0.78);
+        float wildfireFlame =
+          wildfireMask * longBurnEnvelope * (0.35 + 0.65 * clamp(uForestBurn, 0.0, 1.2)) *
+          (1.0 - blastFront * 0.70) * (0.52 + 0.48 * (1.0 - isFoliage * 0.35)) * flicker;
+        float postSmolder =
+          wildfireMask * smoothstep(28.0, 110.0, uSimTime) *
+          (0.28 + 0.55 * (1.0 - isFoliage)) * clamp(uForestSmolder + uForestBurn * 0.4, 0.0, 1.0) *
+          (0.75 + 0.25 * sin(uWallTime * 3.8 + aSeed.y * 29.0));
+
         vEmissive =
-          vec3(1.25, 0.46, 0.08) * preShockFire * 1.35 +
-          vec3(0.75, 0.18, 0.03) * postShockEmber * 0.55;
+          vec3(1.25, 0.52, 0.10) * preShockFire * 1.45 +
+          vec3(1.18, 0.40, 0.07) * wildfireFlame * (1.35 + uForestStorm * 0.75) +
+          vec3(0.85, 0.16, 0.025) * postSmolder * 0.92;
 
         vNormal = normalize(nr);
         vWorldPos = wp;
@@ -2174,7 +2229,8 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     fogWest: THREE.Color,
     fogEast: THREE.Color,
     fogZenith: THREE.Color,
-    wallTime = 0
+    wallTime = 0,
+    forestFire?: ForestFireState
   ) => {
     uniforms.uTime.value = blast.t;
     uniforms.uCraterProgress.value = blast.craterProgress;
@@ -2184,6 +2240,9 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     uniforms.uThermalDose.value = blast.thermalDose;
     uniforms.uShockRadius.value = blast.shockRadius;
     uniforms.uShockAlpha.value = blast.shockAlpha;
+    uniforms.uWildfireRadius.value = forestFire?.wildfireRadiusM ?? 0;
+    uniforms.uForestBurn.value = forestFire?.burnIntensity ?? 0;
+    uniforms.uForestSmolder.value = forestFire?.smolderIntensity ?? 0;
     uniforms.uFloodlightsOn.value = blast.detonated ? Math.max(0, 1 - blast.t * 400) : 1.0;
     uniforms.uDawnProgress.value = dawnProgress;
     uniforms.uFireballPos.value.set(0, Math.max(120, blast.capCenterY * 0.9), 0);
@@ -2196,6 +2255,8 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
 
     waterUniforms.uWallTime.value = wallTime;
     scrubUniforms.uWallTime.value = wallTime;
+    scrubUniforms.uDirectIgniteRadius.value = forestFire?.directIgniteRadiusM ?? 0;
+    scrubUniforms.uForestStorm.value = forestFire?.firestormIntensity ?? 0;
     const blastScale = Math.cbrt(Math.max(0.001, blast.yieldKt) / YIELD_KT);
     scrubUniforms.uBlowdownRadius.value = 760.0 * blastScale;
     scrubUniforms.uDamageRadius.value = 1850.0 * blastScale;

@@ -14,6 +14,7 @@ import {
 } from './physics';
 import { getTerrainHeight } from './terrain';
 import { VoxelBuilder } from './voxelBuilder';
+import { RegionBurnSummary } from './fire';
 
 /**
  * ENGLE JUNCTION — a small 1945 New Mexico township at 2,503 m northeast of Ground Zero.
@@ -40,9 +41,14 @@ const TOWN_VERT = /* glsl */ `
 
 const TOWN_FRAG = /* glsl */ `
   uniform float uTime;
+  uniform float uWallTime;
   uniform float uThermalDose;
   uniform float uAblateRadius;
   uniform float uScorchRadius;
+  uniform float uFireHeat;
+  uniform float uFirestormHeat;
+  uniform float uBurnChar;
+  uniform float uSmolderGlow;
   uniform vec3 uBurstOrigin;
   uniform vec3 uFireballPos;
   uniform vec3 uFireballColor;
@@ -56,6 +62,12 @@ const TOWN_FRAG = /* glsl */ `
   varying vec3 vNormal;
   varying vec3 vWorldPos;
   varying float vDist;
+
+  float hash13(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+  }
 
   void main() {
     float ablateGlow = 0.0;
@@ -76,11 +88,26 @@ const TOWN_FRAG = /* glsl */ `
     float scorch = (1.0 - smoothstep(uScorchRadius * 0.45, max(uScorchRadius * 1.15, 2400.0), rGZ)) * uThermalDose * 0.56 * facing;
     albedo = mix(albedo, albedo * vec3(0.26, 0.21, 0.18), scorch);
 
+    // Uneven structural fire soot & charring across burning village buildings
+    vec3 voxCell = floor(vWorldPos * 1.15);
+    float charNoise = hash13(voxCell);
+    float charPatch = clamp(uBurnChar * (0.58 + 0.55 * charNoise), 0.0, 0.92);
+    albedo = mix(albedo, albedo * vec3(0.11, 0.09, 0.08), charPatch);
+
     // Pre-dawn hemisphere + eastern dawn sun
     vec3 skyAmb = mix(vec3(0.14, 0.20, 0.34), vec3(0.22, 0.29, 0.43), uDawnProgress);
     vec3 lighting = mix(vec3(0.09, 0.075, 0.065), skyAmb, N.y * 0.5 + 0.5) * 1.45;
     vec3 dawnDir = normalize(vec3(0.92, 0.28, -0.28));
     lighting += vec3(1.0, 0.60, 0.36) * max(0.0, dot(N, dawnDir)) * mix(0.34, 0.62, uDawnProgress);
+
+    // Flickering village firelight & firestorm radiance bouncing off walls and streets
+    float fireTot = clamp(uFireHeat + uFirestormHeat * 0.75, 0.0, 1.5);
+    if (fireTot > 0.01) {
+      float flicker = 0.76 + 0.24 * sin(uWallTime * 9.5 + vWorldPos.x * 0.18 + vWorldPos.z * 0.22)
+        * cos(uWallTime * 5.7 + charNoise * 6.28);
+      float wallBounce = mix(0.45, 1.0, clamp(1.0 - abs(N.y) * 0.55, 0.25, 1.0));
+      lighting += vec3(1.0, 0.42, 0.09) * fireTot * flicker * wallBounce * 1.35;
+    }
 
     // Radial nuclear flash illumination across the town
     if (uFlashIntensity > 0.001) {
@@ -94,7 +121,15 @@ const TOWN_FRAG = /* glsl */ `
       lighting += vec3(0.54, 0.28, 0.88) * uVioletGlow * (0.25 + 0.75 * ndl) * atten * 0.68;
     }
 
-    vec3 col = albedo * lighting + vec3(1.0, 0.88, 0.68) * ablateGlow;
+    // Long-burning cherry-red/orange smoldering coal pockets & ruined wall sills
+    vec3 emberGlow = vec3(0.0);
+    if (uSmolderGlow > 0.01) {
+      float coalMask = smoothstep(0.52, 0.92, charNoise) * smoothstep(-0.2, 1.4, vWorldPos.y);
+      float pulse = 0.68 + 0.32 * sin(uWallTime * 2.6 + charNoise * 14.0);
+      emberGlow = vec3(1.0, 0.26, 0.03) * coalMask * uSmolderGlow * pulse * 1.35;
+    }
+
+    vec3 col = albedo * lighting + emberGlow + vec3(1.0, 0.88, 0.68) * ablateGlow;
 
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
@@ -134,7 +169,7 @@ interface TownDebris {
 
 export interface TownSystem {
   group: THREE.Group;
-  update: (blast: BlastState, wallTime: number, dawnProgress: number) => void;
+  update: (blast: BlastState, wallTime: number, dawnProgress: number, burn?: RegionBurnSummary) => void;
   setYield: (yieldKt: number) => void;
   dispose: () => void;
 }
@@ -158,9 +193,14 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
 
   const uniforms = {
     uTime: { value: -3.0 },
+    uWallTime: { value: 0 },
     uThermalDose: { value: 0 },
     uAblateRadius: { value: 0 },
     uScorchRadius: { value: 740 },
+    uFireHeat: { value: 0 },
+    uFirestormHeat: { value: 0 },
+    uBurnChar: { value: 0 },
+    uSmolderGlow: { value: 0 },
     uBurstOrigin: { value: new THREE.Vector3(0, BURST_HEIGHT_M, 0) },
     uFireballPos: { value: new THREE.Vector3(0, 120, 0) },
     uFireballColor: { value: new THREE.Color(1, 0.96, 0.88) },
@@ -879,7 +919,7 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
   const _up = new THREE.Vector3(0, 1, 0);
   const _lit = new THREE.Color();
 
-  const update = (blast: BlastState, wallTime: number, dawnProgress: number) => {
+  const update = (blast: BlastState, wallTime: number, dawnProgress: number, burn?: RegionBurnSummary) => {
     if (Math.abs(blast.yieldKt - activeYieldKt) > 1e-4) {
       setYield(blast.yieldKt);
     }
@@ -887,9 +927,14 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
     const t = blast.t;
     const ablateR = blast.detonated && blast.yieldKt > 30 ? blast.earlyFireballRadius * 1.02 : 0;
     uniforms.uTime.value = t;
+    uniforms.uWallTime.value = wallTime;
     uniforms.uThermalDose.value = blast.thermalDose;
     uniforms.uAblateRadius.value = ablateR;
     uniforms.uScorchRadius.value = blast.scorchRadius;
+    uniforms.uFireHeat.value = burn?.fireHeat ?? 0;
+    uniforms.uFirestormHeat.value = burn?.firestormHeat ?? 0;
+    uniforms.uBurnChar.value = burn?.burnChar ?? 0;
+    uniforms.uSmolderGlow.value = burn?.smolderGlow ?? 0;
     uniforms.uFireballPos.value.set(0, Math.max(120, blast.capCenterY * 0.9), 0);
     uniforms.uFireballColor.value.setRGB(blast.flashRGB[0], blast.flashRGB[1], blast.flashRGB[2]);
     uniforms.uFlashIntensity.value = blast.flashIntensity;
@@ -1009,8 +1054,6 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
     }
     debrisMesh.visible = anyActive;
     if (anyActive) debrisMesh.instanceMatrix.needsUpdate = true;
-
-    void wallTime;
   };
 
   const dispose = () => {
