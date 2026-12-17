@@ -39,6 +39,24 @@ function distToSegment(
   return Math.hypot(px - (ax + t * vx), pz - (az + t * vz));
 }
 
+export const HIGHWAY_X = -4000.0;
+export const HIGHWAY_Z_MIN = -92000.0;
+export const HIGHWAY_Z_MAX = 36000.0;
+
+/**
+ * Returns [0..1] paved US-85 / CO Highway corridor mask at (x, z).
+ */
+export function getHighwayMask(x: number, z: number): number {
+  const dMain = distToSegment(x, z, HIGHWAY_X, HIGHWAY_Z_MIN, HIGHWAY_X, HIGHWAY_Z_MAX);
+  const dWestStop = distToSegment(x, z, HIGHWAY_X, 0, SITES.weststop.x, SITES.weststop.z);
+  const dStark = distToSegment(x, z, HIGHWAY_X, SITES.co_starkville.z, SITES.co_starkville.x + 30, SITES.co_starkville.z);
+  const dSalida = distToSegment(x, z, HIGHWAY_X, SITES.co_salida.z, SITES.co_salida.x + 30, SITES.co_salida.z);
+  const dSilver = distToSegment(x, z, HIGHWAY_X, SITES.co_silverton.z, SITES.co_silverton.x + 30, SITES.co_silverton.z);
+  const dTrinidad = distToSegment(x, z, HIGHWAY_X, SITES.co_trinidad.z, SITES.co_trinidad.x + 30, SITES.co_trinidad.z);
+  const d = Math.min(dMain, dWestStop, dStark, dSalida, dSilver, dTrinidad);
+  return 1.0 - smoothstep(6.8, 10.5, d);
+}
+
 /**
  * Returns [0..1] graded dirt road intensity at (x, z).
  */
@@ -124,11 +142,16 @@ function getSiteProtectionMask(x: number, z: number): number {
     [SITES.sheds.x, SITES.sheds.z, 150],
     [SITES.ranch.x, SITES.ranch.z, 160],
     [SITES.weststop.x, SITES.weststop.z, 165],
+    [SITES.highway4k.x, SITES.highway4k.z, 120],
     [SITES.northsiding.x, SITES.northsiding.z, 165],
     [SITES.s10000.x, SITES.s10000.z, 220],
     [SITES.w10000.x, SITES.w10000.z, 195],
     [SITES.n10000.x, SITES.n10000.z, 195],
     [SITES.southstation.x, SITES.southstation.z, 160],
+    [SITES.co_starkville.x, SITES.co_starkville.z, 260],
+    [SITES.co_salida.x, SITES.co_salida.z, 260],
+    [SITES.co_silverton.x, SITES.co_silverton.z, 260],
+    [SITES.co_trinidad.x, SITES.co_trinidad.z, 260],
     [-120, 4600, 160],
     [1580, -320, 125],
     [0, -800, 120],
@@ -272,12 +295,25 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
     }
   }
 
-  // Broad outer highland & distant basin ranges extending out to ±80 km for megaton views
+  // Broad outer highland & distant Colorado Front Range mountains extending out to ±135 km for 50 Mt scale
   if (r > 20000) {
-    const outerBand = smoothstep(20000, 56000, r);
-    const outerRidge = fbm2D(x * 0.000085 + 4.4, z * 0.000085 - 2.9, 4);
-    const outerPeaks = Math.pow(Math.max(0, fbm2D(x * 0.00018 - 7.1, z * 0.00018 + 5.2, 3)), 1.6);
-    h += outerBand * (160 + outerRidge * 520 + outerPeaks * 480);
+    const outerBand = smoothstep(20000, 62000, r);
+    const outerRidge = fbm2D(x * 0.000075 + 4.4, z * 0.000075 - 2.9, 4);
+    const outerPeaks = Math.pow(Math.max(0, fbm2D(x * 0.00016 - 7.1, z * 0.00016 + 5.2, 3)), 1.6);
+    h += outerBand * (160 + outerRidge * 560 + outerPeaks * 520);
+  }
+
+  // Graded Rocky Mountain highway valley pass along x = -4000 (z = -94 km .. +38 km)
+  // Stays level at h = 0.0 m (exact multiple of every ring's yStep) so highway, wires, cars & Colorado towns align cleanly.
+  if (z >= HIGHWAY_Z_MIN - 2500 && z <= HIGHWAY_Z_MAX + 2500) {
+    const dxHwy = Math.abs(x - HIGHWAY_X);
+    if (dxHwy < 2200) {
+      const endFade =
+        smoothstep(HIGHWAY_Z_MIN - 2500, HIGHWAY_Z_MIN - 400, z) *
+        (1.0 - smoothstep(HIGHWAY_Z_MAX + 400, HIGHWAY_Z_MAX + 2500, z));
+      const corridorMask = (1.0 - smoothstep(820, 2200, dxHwy)) * endFade;
+      h = lerp(h, 0.0, corridorMask);
+    }
   }
 
   // Flatten clean foundation pads aligned to host ring yStep multiples
@@ -286,12 +322,17 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
     [SITES.jumbo.x, SITES.jumbo.z, 72, 145, 0.5],
     [SITES.sheds.x, SITES.sheds.z, 84, 165, 0.0],
     [SITES.ranch.x, SITES.ranch.z, 92, 175, 3.0],
-    [SITES.weststop.x, SITES.weststop.z, 86, 165, 4.0],
+    [SITES.weststop.x, SITES.weststop.z, 86, 165, 0.0],
+    [SITES.highway4k.x, SITES.highway4k.z, 95, 190, 0.0],
     [SITES.northsiding.x, SITES.northsiding.z, 86, 165, 4.0],
     [SITES.s10000.x, SITES.s10000.z, 150, 260, 12.0],
     [SITES.w10000.x, SITES.w10000.z, 125, 225, 4.0],
     [SITES.n10000.x, SITES.n10000.z, 125, 225, 4.0],
     [SITES.southstation.x, SITES.southstation.z, 95, 185, 14.0],
+    [SITES.co_starkville.x, SITES.co_starkville.z, 260, 640, 0.0],
+    [SITES.co_salida.x, SITES.co_salida.z, 260, 640, 0.0],
+    [SITES.co_silverton.x, SITES.co_silverton.z, 260, 640, 0.0],
+    [SITES.co_trinidad.x, SITES.co_trinidad.z, 260, 640, 0.0],
     [-120, 4600, 90, 175, 4.0],
     [1580, -320, 62, 135, 0.0],
     [0, -800, 58, 125, 0.0],
@@ -366,6 +407,9 @@ function pickTerrainColor(
     if (riv > 0.16) {
       return PAL_RIVER_BANK[Math.floor(jitterHash * PAL_RIVER_BANK.length)];
     }
+    if (getHighwayMask(x, z) > 0.35) {
+      return jitterHash > 0.5 ? 0x2a2e33 : 0x31363c;
+    }
     if (getRoadMask(x, z) > 0.45) {
       return PAL_VALLEY_ROAD[Math.floor(jitterHash * PAL_VALLEY_ROAD.length)];
     }
@@ -386,6 +430,9 @@ function pickTerrainColor(
     return PAL_MTN_STRATA[
       ((stratumIdx % PAL_MTN_STRATA.length) + PAL_MTN_STRATA.length) % PAL_MTN_STRATA.length
     ];
+  }
+  if (getHighwayMask(x, z) > 0.35) {
+    return jitterHash > 0.5 ? 0x2b2f35 : 0x33383e;
   }
   const road = getRoadMask(x, z);
   if (road > 0.45) {
@@ -827,6 +874,30 @@ const TERRAIN_FRAG = /* glsl */ `
       }
     }
 
+    // Continuous crisp paved 2-lane US-85 / Colorado Highway at x = -4000 (4 km W of GZ)
+    float hwyFade = 1.0 - smoothstep(1400.0, 5600.0, vDist);
+    if (hwyFade > 0.01 && vWorldPos.z >= -92000.0 && vWorldPos.z <= 36000.0) {
+      float dHwy = abs(vWorldPos.x + 4000.0);
+      if (dHwy < 10.5) {
+        float shoulder = (1.0 - smoothstep(7.2, 9.6, dHwy)) * hwyFade;
+        float asphalt = (1.0 - smoothstep(5.4, 6.2, dHwy)) * hwyFade;
+        vec3 gravelCol = vec3(0.46, 0.42, 0.37) * (0.94 + speck * 0.8);
+        vec3 asphCol = vec3(0.13, 0.145, 0.165) * (0.92 + speck * 0.9);
+        albedo = mix(albedo, gravelCol, shoulder * 0.72);
+        albedo = mix(albedo, asphCol, asphalt * 0.96);
+
+        // Dashed amber center stripe + white edge stripes when close
+        float stripeFade = 1.0 - smoothstep(260.0, 1450.0, vDist);
+        if (stripeFade > 0.02 && dHwy < 5.6) {
+          float dash = step(0.48, fract(vWorldPos.z * 0.075));
+          float centerLine = (1.0 - smoothstep(0.11, 0.22, dHwy)) * dash * stripeFade;
+          float edgeLine = (1.0 - smoothstep(0.08, 0.18, abs(dHwy - 4.85))) * stripeFade;
+          albedo = mix(albedo, vec3(0.86, 0.66, 0.22), centerLine * 0.88);
+          albedo = mix(albedo, vec3(0.80, 0.81, 0.82), edgeLine * 0.72);
+        }
+      }
+    }
+
     vec3 emissive = vec3(0.0);
     float specStrength = 0.04;
     float specPower = 18.0;
@@ -933,9 +1004,9 @@ const TERRAIN_FRAG = /* glsl */ `
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     float eastFactor = smoothstep(-0.35, 0.85, viewDir.x);
     vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, eastFactor);
-    float heightAtten = exp(-max(0.0, vWorldPos.y) / 4800.0);
-    float fogAmount = 1.0 - exp(-pow(max(0.0001, vDist) / 46000.0, 1.48) * (0.45 + 0.55 * heightAtten));
-    fogAmount = clamp(fogAmount, 0.0, 0.92);
+    float heightAtten = exp(-max(0.0, vWorldPos.y) / 6200.0);
+    float fogAmount = 1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48) * (0.45 + 0.55 * heightAtten));
+    fogAmount = clamp(fogAmount, 0.0, 0.90);
     col = mix(col, fogCol, fogAmount);
 
     gl_FragColor = vec4(col, 1.0);
@@ -996,14 +1067,15 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [material];
 
-  // 6 concentric stepped microvoxel rings covering 160 km x 160 km
+  // 7 concentric stepped microvoxel rings covering 270 km x 270 km (up to ±135 km for 50 Mt reach)
   const rings: Array<[number, number, number, number, number]> = [
     [220, 0, 2.5, 0.25, 4.0],
     [1100, 220, 11.0, 0.5, 6.0],
     [3800, 1100, 36.0, 1.5, 10.0],
     [12000, 3800, 110.0, 4.0, 24.0],
     [34000, 12000, 320.0, 20.0, 90.0],
-    [80000, 34000, 800.0, 45.0, 220.0],
+    [76000, 34000, 720.0, 40.0, 220.0],
+    [135000, 76000, 1400.0, 80.0, 380.0],
   ];
 
   for (let i = 0; i < rings.length; i++) {
@@ -1015,21 +1087,26 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     group.add(mesh);
   }
 
-  // High-detail local 2.2 m microvoxel ground pads beneath key sites
-  const localPads: Array<[number, number, number]> = [
-    [SITES.jumbo.x, SITES.jumbo.z, 76],
-    [SITES.sheds.x, SITES.sheds.z, 84],
-    [SITES.ranch.x, SITES.ranch.z, 92],
-    [SITES.weststop.x, SITES.weststop.z, 86],
-    [SITES.northsiding.x, SITES.northsiding.z, 86],
-    [SITES.s10000.x, SITES.s10000.z, 98],
-    [SITES.w10000.x, SITES.w10000.z, 88],
-    [SITES.n10000.x, SITES.n10000.z, 88],
-    [SITES.southstation.x, SITES.southstation.z, 80],
-    [SITES.town.x, SITES.town.z, 125],
+  // High-detail local 2.2 m / 3.5 m microvoxel ground pads beneath key sites & distant Colorado towns
+  const localPads: Array<[number, number, number, number]> = [
+    [SITES.jumbo.x, SITES.jumbo.z, 76, 2.2],
+    [SITES.sheds.x, SITES.sheds.z, 84, 2.2],
+    [SITES.ranch.x, SITES.ranch.z, 92, 2.2],
+    [SITES.weststop.x, SITES.weststop.z, 86, 2.2],
+    [SITES.highway4k.x, SITES.highway4k.z, 105, 2.2],
+    [SITES.northsiding.x, SITES.northsiding.z, 86, 2.2],
+    [SITES.s10000.x, SITES.s10000.z, 98, 2.2],
+    [SITES.w10000.x, SITES.w10000.z, 88, 2.2],
+    [SITES.n10000.x, SITES.n10000.z, 88, 2.2],
+    [SITES.southstation.x, SITES.southstation.z, 80, 2.2],
+    [SITES.town.x, SITES.town.z, 125, 2.2],
+    [SITES.co_starkville.x, SITES.co_starkville.z, 165, 3.0],
+    [SITES.co_salida.x, SITES.co_salida.z, 165, 3.0],
+    [SITES.co_silverton.x, SITES.co_silverton.z, 165, 3.0],
+    [SITES.co_trinidad.x, SITES.co_trinidad.z, 165, 3.0],
   ];
-  for (const [px, pz, half] of localPads) {
-    const geo = buildVoxelTerrainPatch(px, pz, half, 0, 2.2, 0.25, 3.0, mapId, 0.14, true);
+  for (const [px, pz, half, cell] of localPads) {
+    const geo = buildVoxelTerrainPatch(px, pz, half, 0, cell, 0.25, 3.0, mapId, 0.14, true);
     disposableGeos.push(geo);
     const mesh = new THREE.Mesh(geo, material);
     group.add(mesh);
@@ -1138,7 +1215,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
 
           vec3 viewDir = normalize(vWorldPos - cameraPosition);
           vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
-          float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 46000.0, 1.48)), 0.0, 0.92);
+          float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48)), 0.0, 0.90);
           gl_FragColor = vec4(mix(col, fogCol, fogAmt), 0.92);
         }
       `,
@@ -1259,7 +1336,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         vec3 col = vColor * light;
         vec3 viewDir = normalize(vWorldPos - cameraPosition);
         vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
-        float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 46000.0, 1.48)), 0.0, 0.92);
+        float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48)), 0.0, 0.90);
         gl_FragColor = vec4(mix(col, fogCol, fogAmt), 1.0);
       }
     `,
@@ -1317,7 +1394,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     const rad = cl[2] + Math.sqrt(rand()) * (cl[3] - cl[2]);
     const x = cl[0] + Math.cos(ang) * rad;
     const z = cl[1] + Math.sin(ang) * rad;
-    if (getRoadMask(x, z) > 0.25) continue;
+    if (getRoadMask(x, z) > 0.25 || getHighwayMask(x, z) > 0.15) continue;
     if (isValley && getRiverMask(x, z, mapId) > 0.05) continue;
 
     const y = getContinuousTerrainHeight(x, z, mapId) - 0.08;
@@ -1427,11 +1504,16 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       [SITES.ranch.x, SITES.ranch.z, 46],
       [SITES.town.x, SITES.town.z, 114],
       [SITES.weststop.x, SITES.weststop.z, 48],
+      [SITES.highway4k.x, SITES.highway4k.z, 36],
       [SITES.northsiding.x, SITES.northsiding.z, 48],
       [SITES.s10000.x, SITES.s10000.z, 68],
       [SITES.w10000.x, SITES.w10000.z, 54],
       [SITES.n10000.x, SITES.n10000.z, 54],
       [SITES.southstation.x, SITES.southstation.z, 44],
+      [SITES.co_starkville.x, SITES.co_starkville.z, 130],
+      [SITES.co_salida.x, SITES.co_salida.z, 130],
+      [SITES.co_silverton.x, SITES.co_silverton.z, 130],
+      [SITES.co_trinidad.x, SITES.co_trinidad.z, 130],
       [-120, 4600, 46],
       [1580, -320, 30],
       [0, -800, 26],
@@ -1443,17 +1525,21 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     ];
 
     const treeZones: Array<[number, number, number, number, number]> = [
-      [-260, 0, 42, 520, 0.06], // West river corridor near GZ
-      [440, -440, 40, 520, 0.06], // East Pine Creek corridor
-      [-4772, 4372, 42, 620, 0.05], // West Timber Creek corridor
-      [0, 0, 85, 1600, 0.16], // Dense inner forest & blowdown showcase zone
-      [SITES.town.x, SITES.town.z, 114, 720, 0.06], // Town woodland belt
-      [SITES.ranch.x, SITES.ranch.z, 46, 600, 0.04], // Ranch groves
-      [SITES.weststop.x, SITES.weststop.z, 50, 580, 0.04], // West Stop pines
-      [SITES.northsiding.x, SITES.northsiding.z, 50, 580, 0.04], // North Siding pines
-      [SITES.s10000.x, SITES.s10000.z, 70, 680, 0.04], // S-10000 pine belt
-      [0, 0, 1600, 6200, 0.21], // Broad mid-valley timberland
-      [0, 0, 6200, 24000, 0.24], // Outer valley & mountain timber slopes
+      [-260, 0, 42, 520, 0.05], // West river corridor near GZ
+      [440, -440, 40, 520, 0.05], // East Pine Creek corridor
+      [-4772, 4372, 42, 620, 0.04], // West Timber Creek corridor
+      [0, 0, 85, 1600, 0.14], // Dense inner forest & blowdown showcase zone
+      [SITES.town.x, SITES.town.z, 114, 720, 0.05], // Town woodland belt
+      [SITES.ranch.x, SITES.ranch.z, 46, 600, 0.03], // Ranch groves
+      [SITES.weststop.x, SITES.weststop.z, 50, 580, 0.03], // West Stop pines
+      [SITES.northsiding.x, SITES.northsiding.z, 50, 580, 0.03], // North Siding pines
+      [SITES.s10000.x, SITES.s10000.z, 70, 680, 0.03], // S-10000 pine belt
+      [SITES.co_starkville.x, SITES.co_starkville.z, 140, 1200, 0.04],
+      [SITES.co_salida.x, SITES.co_salida.z, 140, 1200, 0.04],
+      [SITES.co_silverton.x, SITES.co_silverton.z, 140, 1200, 0.04],
+      [SITES.co_trinidad.x, SITES.co_trinidad.z, 140, 1200, 0.04],
+      [0, 0, 1600, 6200, 0.18], // Broad mid-valley timberland
+      [0, 0, 6200, 24000, 0.21], // Outer valley & mountain timber slopes
     ];
 
     const palTree = [0x33532d, 0x2c4827, 0x3b5e32, 0x456638, 0x274023, 0x365934];
@@ -1478,7 +1564,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       const x = zone[0] + Math.cos(ang) * rad;
       const z = zone[1] + Math.sin(ang) * rad;
 
-      if (getRoadMask(x, z) > 0.12) continue;
+      if (getRoadMask(x, z) > 0.12 || getHighwayMask(x, z) > 0.12) continue;
       if (getRiverMask(x, z, mapId) > 0.03) continue;
 
       let blocked = false;
@@ -1526,7 +1612,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     treeInstGeo.setAttribute('aYaw', new THREE.InstancedBufferAttribute(tYaws, 1));
     treeInstGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(tSeeds, 2));
     treeInstGeo.instanceCount = tPlaced;
-    treeInstGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 20, 0), 28000);
+    treeInstGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 20, 0), 98000);
     disposableGeos.push(treeInstGeo);
 
     const treeMat = new THREE.ShaderMaterial({
@@ -1696,7 +1782,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
           vec3 col = vColor * light + vEmissive;
           vec3 viewDir = normalize(vWorldPos - cameraPosition);
           vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
-          float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 46000.0, 1.48)), 0.0, 0.92);
+          float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48)), 0.0, 0.90);
           gl_FragColor = vec4(mix(col, fogCol, fogAmt), 1.0);
         }
       `,

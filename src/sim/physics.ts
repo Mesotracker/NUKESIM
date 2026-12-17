@@ -787,11 +787,16 @@ export const SITES = {
   ranch: makeSite('ranch', 'McDonald Ranch House', 'MCDONALD RANCH', 1420, 2888, 16),
   town: makeSite('town', 'Engle Junction Township', 'ENGLE JUNCTION', 1770, -1770, 15),
   weststop: makeSite('weststop', 'West Highway Truck Stop', 'WEST STOP', -4200, 0, 14),
+  highway4k: makeSite('highway4k', 'US-85 / CO Highway (4 km)', 'HWY 4KM', -4000, 0, 12),
   northsiding: makeSite('northsiding', 'North Rail Siding', 'NORTH SIDING', 0, -4400, 14),
   s10000: makeSite('s10000', 'South-10000 Control Bunker', 'S-10000', 0, 9144, 22),
   w10000: makeSite('w10000', 'West-10000 Camera Bunker', 'W-10000', -9144, 0, 18),
   n10000: makeSite('n10000', 'North-10000 Shelter', 'N-10000', 0, -9144, 18),
   southstation: makeSite('southstation', 'South Range Radar Post', 'SOUTH RADAR', 0, 14500, 18),
+  co_starkville: makeSite('co_starkville', 'Starkville, CO', 'STARKVILLE CO', -4180, -13360, 18),
+  co_salida: makeSite('co_salida', 'Salida Creek, CO', 'SALIDA CO', -4190, 27680, 18),
+  co_silverton: makeSite('co_silverton', 'Silverton Basin, CO', 'SILVERTON CO', -4210, -53835, 18),
+  co_trinidad: makeSite('co_trinidad', 'Trinidad Flats, CO', 'TRINIDAD CO', -4220, -85900, 18),
   oscura: makeSite('oscura', 'Oscura Mountains', 'OSCURA MTNS', 13200, -1800, 1180),
 } as const;
 
@@ -801,15 +806,33 @@ export const LANDMARK_LIST: SiteCoord[] = [
   SITES.sheds,
   SITES.town,
   SITES.ranch,
+  SITES.highway4k,
   SITES.weststop,
   SITES.northsiding,
   SITES.s10000,
   SITES.w10000,
   SITES.n10000,
+  SITES.co_starkville,
+  SITES.co_salida,
+  SITES.co_silverton,
+  SITES.co_trinidad,
   SITES.oscura,
 ];
 
-export type VantageId = 'auto' | 'tower' | 'jumbo' | 'sheds' | 'town' | 'ranch' | 's10000' | 'aerial';
+export type VantageId =
+  | 'auto'
+  | 'tower'
+  | 'jumbo'
+  | 'sheds'
+  | 'town'
+  | 'ranch'
+  | 's10000'
+  | 'aerial'
+  | 'highway4k'
+  | 'co_starkville'
+  | 'co_salida'
+  | 'co_silverton'
+  | 'co_trinidad';
 
 export interface VantagePoint {
   id: VantageId;
@@ -885,8 +908,18 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     siteId: 'ranch',
   },
   {
-    id: 's10000',
+    id: 'highway4k',
     key: '7',
+    label: 'Hwy 4km',
+    sublabel: '4.0 km',
+    fov: 50,
+    position: [-4024, 9.5, -135],
+    target: [-3955, 16, 15],
+    siteId: 'highway4k',
+  },
+  {
+    id: 's10000',
+    key: '8',
     label: 'South-10000',
     sublabel: '9.1 km',
     fov: 30,
@@ -896,16 +929,56 @@ export const VANTAGE_POINTS: VantagePoint[] = [
   },
   {
     id: 'aerial',
-    key: '8',
+    key: '9',
     label: 'B-29 Aerial',
     sublabel: '2.4 km alt',
     fov: 46,
     position: [-3800, 2400, 4600],
     target: [180, 180, 0],
   },
+  {
+    id: 'co_starkville',
+    key: 'S',
+    label: 'Starkville',
+    sublabel: '14 km CO',
+    fov: 44,
+    position: [-4120, 14, -13310],
+    target: [-4180, 10, -13360],
+    siteId: 'co_starkville',
+  },
+  {
+    id: 'co_salida',
+    key: 'A',
+    label: 'Salida',
+    sublabel: '28 km CO',
+    fov: 44,
+    position: [-4125, 14, 27630],
+    target: [-4190, 10, 27680],
+    siteId: 'co_salida',
+  },
+  {
+    id: 'co_silverton',
+    key: 'V',
+    label: 'Silverton',
+    sublabel: '54 km CO',
+    fov: 44,
+    position: [-4145, 14, -53785],
+    target: [-4210, 10, -53835],
+    siteId: 'co_silverton',
+  },
+  {
+    id: 'co_trinidad',
+    key: '0',
+    label: 'Trinidad',
+    sublabel: '86 km CO',
+    fov: 44,
+    position: [-4155, 14, -85850],
+    target: [-4220, 10, -85900],
+    siteId: 'co_trinidad',
+  },
 ];
 
-export type RecCameraId = 'fastax' | 'jumbo' | 'sheds' | 'town' | 's10000' | 'b29';
+export type RecCameraId = 'fastax' | 'jumbo' | 'sheds' | 'town' | 'highway4k' | 's10000' | 'b29';
 
 export interface RecordingCameraDef {
   id: RecCameraId;
@@ -976,8 +1049,21 @@ export const RECORDING_CAMERAS: RecordingCameraDef[] = [
     lookAt: [0, 120, 0],
   },
   {
-    id: 's10000',
+    id: 'highway4k',
     code: 'CAM-05',
+    label: 'HWY-85 4KM WIRE',
+    fpsLabel: '24 FPS · ROAD',
+    resW: 360,
+    resH: 202,
+    monochrome: false,
+    fov: 54,
+    armorPsi: 16,
+    pos: [-4016, 4.0, -75],
+    lookAt: [-3955, 22, -18],
+  },
+  {
+    id: 's10000',
+    code: 'CAM-06',
     label: 'S-10000 OPTIC',
     fpsLabel: '64 FPS · MITCHELL',
     resW: 384,
@@ -990,7 +1076,7 @@ export const RECORDING_CAMERAS: RecordingCameraDef[] = [
   },
   {
     id: 'b29',
-    code: 'CAM-06',
+    code: 'CAM-07',
     label: 'B-29 BELLY CAM',
     fpsLabel: '24 FPS · AERIAL',
     resW: 320,

@@ -65,7 +65,13 @@ const PIN_TO_VANTAGE: Record<string, VantageId> = {
   sheds: 'sheds',
   town: 'town',
   ranch: 'ranch',
+  highway4k: 'highway4k',
+  weststop: 'highway4k',
   s10000: 's10000',
+  co_starkville: 'co_starkville',
+  co_salida: 'co_salida',
+  co_silverton: 'co_silverton',
+  co_trinidad: 'co_trinidad',
   oscura: 'aerial',
 };
 
@@ -326,8 +332,8 @@ export function App() {
         setShowPins((v) => !v);
       } else if (e.key === 'd' || e.key === 'D') {
         setShowData((v) => !v);
-      } else if (e.key >= '1' && e.key <= '8') {
-        const vp = VANTAGE_POINTS[parseInt(e.key, 10) - 1];
+      } else if (!engineRef.current?.isPossessing() && /^[0-9savSAV]$/.test(e.key)) {
+        const vp = VANTAGE_POINTS.find((v) => v.key.toLowerCase() === e.key.toLowerCase());
         if (vp) engineRef.current?.setVantage(vp.id);
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         if (engineRef.current?.isPossessing()) return;
@@ -1001,7 +1007,7 @@ export function App() {
 
           {showHint && !hud.detonated && !hud.possessedId && !hud.activeRecCamId && (
             <div className="hud-glass-subtle px-3 py-1 rounded-full font-mono-tech text-[10px] tracking-wide text-stone-300/85 transition-opacity duration-700">
-              Drag to orbit · Space to detonate · 1-8 cameras · C archival cams · P for people
+              Drag to orbit · Space to detonate · 1-9/0 cameras · C archival cams · P for people
             </div>
           )}
         </div>

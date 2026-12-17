@@ -37,6 +37,8 @@ import {
   PeopleSystem,
   createPeopleSystem,
 } from './people';
+import { ColoradoTownsSystem, createColoradoTownsSystem } from './coloradoTowns';
+import { HighwaySystem, createHighwaySystem } from './highway';
 import { StructuresSystem, createStructuresSystem, getB29OrbitPose } from './structures';
 import { TerrainSystem, createTerrainSystem, getTerrainHeight } from './terrain';
 import { TownSystem, createTownSystem } from './town';
@@ -322,6 +324,8 @@ export class TrinityEngine {
   private terrain: TerrainSystem;
   private structures: StructuresSystem;
   private town: TownSystem;
+  private highway: HighwaySystem;
+  private coloradoTowns: ColoradoTownsSystem;
   private people: PeopleSystem;
   private detonation: DetonationSystem;
   private environment: EnvironmentSystem;
@@ -446,7 +450,7 @@ export class TrinityEngine {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0a1120);
 
-    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 420000);
+    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 520000);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -455,7 +459,7 @@ export class TrinityEngine {
     this.controls.zoomSpeed = 1.05;
     this.controls.panSpeed = 0.85;
     this.controls.minDistance = 6;
-    this.controls.maxDistance = 220000;
+    this.controls.maxDistance = 260000;
     this.controls.maxPolarAngle = Math.PI * 0.88;
 
     this.controls.addEventListener('start', () => {
@@ -480,6 +484,12 @@ export class TrinityEngine {
 
     this.town = createTownSystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.town.group);
+
+    this.highway = createHighwaySystem(this.activeMapId, initialYieldKt);
+    this.scene.add(this.highway.group);
+
+    this.coloradoTowns = createColoradoTownsSystem(this.activeMapId, initialYieldKt);
+    this.scene.add(this.coloradoTowns.group);
 
     this.people = createPeopleSystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.people.group);
@@ -538,7 +548,7 @@ export class TrinityEngine {
     this.composer.addPass(this.filmPass);
 
     // Low-resolution archival recording camera render target & CRT static shader quad
-    this.recCamera = new THREE.PerspectiveCamera(40, 16 / 9, 0.5, 420000);
+    this.recCamera = new THREE.PerspectiveCamera(40, 16 / 9, 0.5, 520000);
     this.recRT = new THREE.WebGLRenderTarget(320, 180, {
       type: THREE.HalfFloatType,
       minFilter: THREE.NearestFilter,
@@ -589,6 +599,11 @@ export class TrinityEngine {
     const rY = getTerrainHeight(SITES.ranch.x, SITES.ranch.z, this.activeMapId);
     const bY = getTerrainHeight(SITES.s10000.x, SITES.s10000.z, this.activeMapId);
     const wY = getTerrainHeight(SITES.town.x, SITES.town.z, this.activeMapId);
+    const hY = getTerrainHeight(SITES.highway4k.x, SITES.highway4k.z, this.activeMapId);
+    const stY = getTerrainHeight(SITES.co_starkville.x, SITES.co_starkville.z, this.activeMapId);
+    const saY = getTerrainHeight(SITES.co_salida.x, SITES.co_salida.z, this.activeMapId);
+    const siY = getTerrainHeight(SITES.co_silverton.x, SITES.co_silverton.z, this.activeMapId);
+    const trY = getTerrainHeight(SITES.co_trinidad.x, SITES.co_trinidad.z, this.activeMapId);
 
     return {
       auto: {
@@ -622,6 +637,11 @@ export class TrinityEngine {
         target: new THREE.Vector3(SITES.ranch.x - 4, rY + 13.8, SITES.ranch.z - 22),
         fov: 40,
       },
+      highway4k: {
+        pos: new THREE.Vector3(-4024, hY + 9.5, -135),
+        target: new THREE.Vector3(-3955, hY + 16, 15),
+        fov: 50,
+      },
       s10000: {
         pos: new THREE.Vector3(SITES.s10000.x + 7.2, bY + 6.4, SITES.s10000.z + 3.0),
         target: new THREE.Vector3(SITES.s10000.x + 3.6, bY + 10.2, SITES.s10000.z - 42.0),
@@ -631,6 +651,26 @@ export class TrinityEngine {
         pos: new THREE.Vector3(-3600, 2300, 4200),
         target: new THREE.Vector3(180, 220, 0),
         fov: 46,
+      },
+      co_starkville: {
+        pos: new THREE.Vector3(SITES.co_starkville.x + 62, stY + 14, SITES.co_starkville.z + 52),
+        target: new THREE.Vector3(SITES.co_starkville.x - 4, stY + 10, SITES.co_starkville.z),
+        fov: 44,
+      },
+      co_salida: {
+        pos: new THREE.Vector3(SITES.co_salida.x + 65, saY + 14, SITES.co_salida.z - 52),
+        target: new THREE.Vector3(SITES.co_salida.x - 4, saY + 10, SITES.co_salida.z),
+        fov: 44,
+      },
+      co_silverton: {
+        pos: new THREE.Vector3(SITES.co_silverton.x + 65, siY + 14, SITES.co_silverton.z + 52),
+        target: new THREE.Vector3(SITES.co_silverton.x - 4, siY + 10, SITES.co_silverton.z),
+        fov: 44,
+      },
+      co_trinidad: {
+        pos: new THREE.Vector3(SITES.co_trinidad.x + 65, trY + 14, SITES.co_trinidad.z + 52),
+        target: new THREE.Vector3(SITES.co_trinidad.x - 4, trY + 10, SITES.co_trinidad.z),
+        fov: 44,
       },
     };
   }
@@ -935,6 +975,8 @@ export class TrinityEngine {
     this.detonation.setYield(yKt);
     this.structures.setYield(yKt);
     this.town.setYield(yKt);
+    this.highway.setYield(yKt);
+    this.coloradoTowns.setYield(yKt);
 
     const arrival = getShockArrivalTime(this.getCameraDistFromGZ(), yKt);
     this.shockHitFlag = this.simTime >= arrival;
@@ -959,6 +1001,8 @@ export class TrinityEngine {
 
     this.scene.remove(this.detonation.group);
     this.scene.remove(this.people.group);
+    this.scene.remove(this.coloradoTowns.group);
+    this.scene.remove(this.highway.group);
     this.scene.remove(this.town.group);
     this.scene.remove(this.structures.group);
     this.scene.remove(this.terrain.group);
@@ -966,6 +1010,8 @@ export class TrinityEngine {
 
     this.detonation.dispose();
     this.people.dispose();
+    this.coloradoTowns.dispose();
+    this.highway.dispose();
     this.town.dispose();
     this.structures.dispose();
     this.terrain.dispose();
@@ -983,6 +1029,10 @@ export class TrinityEngine {
     this.scene.add(this.structures.group);
     this.town = createTownSystem(mapId, yKt);
     this.scene.add(this.town.group);
+    this.highway = createHighwaySystem(mapId, yKt);
+    this.scene.add(this.highway.group);
+    this.coloradoTowns = createColoradoTownsSystem(mapId, yKt);
+    this.scene.add(this.coloradoTowns.group);
     this.people = createPeopleSystem(mapId, yKt);
     this.scene.add(this.people.group);
     this.detonation = createDetonationSystem(this.structures.guyWireAnchors, mapId, yKt);
@@ -1204,7 +1254,7 @@ export class TrinityEngine {
     this.recCamera.fov = camDef.fov;
     this.recCamera.aspect = camDef.resW / camDef.resH;
     this.recCamera.near = clamp(dist * 0.008, 0.4, 12.0);
-    this.recCamera.far = 420000;
+    this.recCamera.far = 520000;
     this.recCamera.position.copy(this._recPos);
     this.recCamera.lookAt(this._recTarget);
     this.recCamera.updateProjectionMatrix();
@@ -1381,6 +1431,8 @@ export class TrinityEngine {
       this.environment.fogEast
     );
     this.town.update(blast, this.wallTime, dawnProgress);
+    this.highway.update(blast, this.wallTime, dawnProgress);
+    this.coloradoTowns.update(blast, this.wallTime, dawnProgress);
     this.detonation.update(
       blast,
       dawnProgress,
@@ -1506,7 +1558,7 @@ export class TrinityEngine {
       const onScreen = inFront && xPct > 3 && xPct < 97 && yPct > 6 && yPct < 88;
       // Hide pin if right on top of camera or obscured by blinding peak flash
       const tooClose = distToCam < 22;
-      const distFade = clamp(1.0 - (distToCam - 45000) / 35000, 0.35, 1.0);
+      const distFade = clamp(1.0 - (distToCam - 75000) / 55000, 0.42, 1.0);
       const flashFade = 1.0 - clamp(this.flashWhiteImpulse * 1.4, 0, 0.92);
       // Hide GZ Tower pin once engulfed by huge mushroom cloud unless looking closely at crater
       const hideGZ = site.id === 'gz' && blast.detonated && this.simTime < 12 && distToCam > 180;
@@ -1648,6 +1700,8 @@ export class TrinityEngine {
     this.recQuadMat.dispose();
     this.detonation.dispose();
     this.people.dispose();
+    this.coloradoTowns.dispose();
+    this.highway.dispose();
     this.town.dispose();
     this.structures.dispose();
     this.terrain.dispose();
