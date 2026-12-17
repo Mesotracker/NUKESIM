@@ -269,8 +269,14 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
     }
   }
 
-  // Northward mesas / timber ridges
-  if (z < -9700) {
+  // Open North-South valley corridor mask: keeps the central basin & Colorado Front Range highway corridor
+  // (x in ~[-7600, +6200]) clear of tall mountain walls so distant towns never sit behind obstructing ridges
+  // and always have an unobstructed horizon view toward Ground Zero.
+  const valleyOpenCorridor =
+    1.0 - smoothstep(-9200, -6800, x) * (1.0 - smoothstep(4200, 8200, x));
+
+  // Northward mesas / timber ridges (flanking east & west beyond the open valley corridor)
+  if (z < -9700 && valleyOpenCorridor > 0.001) {
     const wanderingFront = (noise2D(x * 0.00025 - 6.1, 8.8) - 0.5) * 2000;
     const depth = -z - 10800 + wanderingFront;
     if (depth > 0) {
@@ -279,39 +285,41 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
       const ridge = fbm2D(x * 0.00041 - 12.0, z * 0.00017 + 5.8, 4);
       const butte = Math.pow(Math.max(0, Math.sin(x * 0.00075 + ridge * 2.8)), 2.0);
       const rawMesa = mesa * (210 + ridge * 530) + farSpine * (200 + butte * 480);
-      h += lerp(rawMesa, Math.floor(rawMesa / 82) * 82 + (rawMesa % 82) * 0.46, isValley ? 0.25 : 0.46);
+      h +=
+        lerp(rawMesa, Math.floor(rawMesa / 82) * 82 + (rawMesa % 82) * 0.46, isValley ? 0.25 : 0.46) *
+        valleyOpenCorridor;
     }
   }
 
-  // Southern distant rim
-  if (z > 11000) {
+  // Southern distant rim (flanking east & west beyond the open valley corridor)
+  if (z > 11000 && valleyOpenCorridor > 0.001) {
     const wanderingFront = (noise2D(x * 0.00024 + 2.7, -9.1) - 0.5) * 1500;
     const depth = z - 12200 + wanderingFront;
     if (depth > 0) {
       const foothill = smoothstep(0, 5500, depth);
       const distant = smoothstep(3400, 12000, depth);
       const ridge = fbm2D(x * 0.00039 + 4.8, z * 0.00025 + 11.0, 4);
-      h += foothill * (180 + ridge * 420) + distant * (140 + ridge * 520);
+      h += (foothill * (180 + ridge * 420) + distant * (140 + ridge * 520)) * valleyOpenCorridor;
     }
   }
 
-  // Broad outer highland & distant Colorado Front Range mountains extending out to ±135 km for 50 Mt scale
-  if (r > 20000) {
+  // Broad outer highland & distant Colorado Front Range mountains flanking east/west out to ±135 km
+  if (r > 20000 && valleyOpenCorridor > 0.001) {
     const outerBand = smoothstep(20000, 62000, r);
     const outerRidge = fbm2D(x * 0.000075 + 4.4, z * 0.000075 - 2.9, 4);
     const outerPeaks = Math.pow(Math.max(0, fbm2D(x * 0.00016 - 7.1, z * 0.00016 + 5.2, 3)), 1.6);
-    h += outerBand * (160 + outerRidge * 560 + outerPeaks * 520);
+    h += outerBand * (160 + outerRidge * 560 + outerPeaks * 520) * valleyOpenCorridor;
   }
 
-  // Graded Rocky Mountain highway valley pass along x = -4000 (z = -94 km .. +38 km)
-  // Stays level at h = 0.0 m (exact multiple of every ring's yStep) so highway, wires, cars & Colorado towns align cleanly.
-  if (z >= HIGHWAY_Z_MIN - 2500 && z <= HIGHWAY_Z_MAX + 2500) {
+  // Graded Rocky Mountain highway & town valley floor along x = -4000 (z = -94 km .. +38 km)
+  // Wide flat valley floor at h = 0.0 m (exact multiple of every ring's yStep) so highway, wires, cars & towns align cleanly.
+  if (z >= HIGHWAY_Z_MIN - 3500 && z <= HIGHWAY_Z_MAX + 3500) {
     const dxHwy = Math.abs(x - HIGHWAY_X);
-    if (dxHwy < 2200) {
+    if (dxHwy < 4200) {
       const endFade =
-        smoothstep(HIGHWAY_Z_MIN - 2500, HIGHWAY_Z_MIN - 400, z) *
-        (1.0 - smoothstep(HIGHWAY_Z_MAX + 400, HIGHWAY_Z_MAX + 2500, z));
-      const corridorMask = (1.0 - smoothstep(820, 2200, dxHwy)) * endFade;
+        smoothstep(HIGHWAY_Z_MIN - 3500, HIGHWAY_Z_MIN - 600, z) *
+        (1.0 - smoothstep(HIGHWAY_Z_MAX + 600, HIGHWAY_Z_MAX + 3500, z));
+      const corridorMask = (1.0 - smoothstep(1400, 4200, dxHwy)) * endFade;
       h = lerp(h, 0.0, corridorMask);
     }
   }
@@ -840,6 +848,7 @@ const TERRAIN_FRAG = /* glsl */ `
   varying float vDist;
 
   float hash21(vec2 p) {
+    p = mod(p, 256.0);
     p = fract(p * vec2(234.34, 435.345));
     p += dot(p, p + 34.23);
     return fract(p.x * p.y);
@@ -1106,7 +1115,8 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     [SITES.co_trinidad.x, SITES.co_trinidad.z, 165, 3.0],
   ];
   for (const [px, pz, half, cell] of localPads) {
-    const geo = buildVoxelTerrainPatch(px, pz, half, 0, cell, 0.25, 3.0, mapId, 0.14, true);
+    const padOffset = half >= 150 ? 0.24 : 0.14;
+    const geo = buildVoxelTerrainPatch(px, pz, half, 0, cell, 0.25, 3.0, mapId, padOffset, true);
     disposableGeos.push(geo);
     const mesh = new THREE.Mesh(geo, material);
     group.add(mesh);

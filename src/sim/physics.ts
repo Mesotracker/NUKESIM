@@ -34,7 +34,16 @@ export const MAP_OPTIONS: MapOption[] = [
   },
 ];
 
-export type NukeYieldId = 'davy' | 'little_boy' | 'trinity' | 'ivy_king' | 'castle_bravo' | 'tsar_bomba';
+export type NukeYieldId =
+  | 'davy'
+  | 'kt_0_5'
+  | 'kt_5'
+  | 'little_boy'
+  | 'trinity'
+  | 'kt_125'
+  | 'ivy_king'
+  | 'castle_bravo'
+  | 'tsar_bomba';
 
 export interface NukeYieldConfig {
   id: NukeYieldId;
@@ -46,15 +55,22 @@ export interface NukeYieldConfig {
 
 export const NUKE_YIELDS: NukeYieldConfig[] = [
   { id: 'davy', name: 'DAVY CROCKETT', shortLabel: '20t', yieldKt: 0.02, yieldDisplay: '20 TONS' },
+  { id: 'kt_0_5', name: 'TACTICAL 0.5 KT', shortLabel: '0.5kt', yieldKt: 0.5, yieldDisplay: '0.5 KT' },
+  { id: 'kt_5', name: 'TACTICAL 5 KT', shortLabel: '5kt', yieldKt: 5.0, yieldDisplay: '5.0 KT' },
   { id: 'little_boy', name: 'LITTLE BOY', shortLabel: '15kt', yieldKt: 15.0, yieldDisplay: '15.0 KT' },
   { id: 'trinity', name: 'TRINITY', shortLabel: '21kt', yieldKt: 21.0, yieldDisplay: '21.0 KT' },
+  { id: 'kt_125', name: 'STRATEGIC 125 KT', shortLabel: '125kt', yieldKt: 125.0, yieldDisplay: '125 KT' },
   { id: 'ivy_king', name: 'IVY KING', shortLabel: '500kt', yieldKt: 500.0, yieldDisplay: '500 KT' },
   { id: 'castle_bravo', name: 'CASTLE BRAVO', shortLabel: '15Mt', yieldKt: 15000.0, yieldDisplay: '15.0 MT' },
   { id: 'tsar_bomba', name: 'TSAR BOMBA', shortLabel: '50Mt', yieldKt: 50000.0, yieldDisplay: '50.0 MT' },
 ];
 
 export function getYieldConfig(id: NukeYieldId): NukeYieldConfig {
-  return NUKE_YIELDS.find((y) => y.id === id) ?? NUKE_YIELDS[2];
+  return (
+    NUKE_YIELDS.find((y) => y.id === id) ??
+    NUKE_YIELDS.find((y) => y.id === 'trinity') ??
+    NUKE_YIELDS[0]
+  );
 }
 
 // Deterministic PRNG (Mulberry32)
@@ -941,9 +957,9 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     key: 'S',
     label: 'Starkville',
     sublabel: '14 km CO',
-    fov: 44,
-    position: [-4120, 14, -13310],
-    target: [-4180, 10, -13360],
+    fov: 46,
+    position: [-4255, 13, -13420],
+    target: [-4110, 14, -13240],
     siteId: 'co_starkville',
   },
   {
@@ -951,9 +967,9 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     key: 'A',
     label: 'Salida',
     sublabel: '28 km CO',
-    fov: 44,
-    position: [-4125, 14, 27630],
-    target: [-4190, 10, 27680],
+    fov: 46,
+    position: [-4265, 13, 27745],
+    target: [-4120, 14, 27555],
     siteId: 'co_salida',
   },
   {
@@ -961,9 +977,9 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     key: 'V',
     label: 'Silverton',
     sublabel: '54 km CO',
-    fov: 44,
-    position: [-4145, 14, -53785],
-    target: [-4210, 10, -53835],
+    fov: 46,
+    position: [-4285, 13, -53895],
+    target: [-4135, 14, -53710],
     siteId: 'co_silverton',
   },
   {
@@ -971,9 +987,9 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     key: '0',
     label: 'Trinidad',
     sublabel: '86 km CO',
-    fov: 44,
-    position: [-4155, 14, -85850],
-    target: [-4220, 10, -85900],
+    fov: 46,
+    position: [-4295, 13, -85960],
+    target: [-4145, 14, -85775],
     siteId: 'co_trinidad',
   },
 ];

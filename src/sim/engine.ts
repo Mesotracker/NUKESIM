@@ -8,7 +8,7 @@ import { TrinityAudio } from './audio';
 import { DetonationSystem, createDetonationSystem } from './detonation';
 import { EnvironmentSystem, createEnvironmentSystem } from './environment';
 import {
-  LANDMARK_LIST,
+  BURST_HEIGHT_M,
   MAP_OPTIONS,
   MapId,
   NukeYieldId,
@@ -39,7 +39,12 @@ import {
 } from './people';
 import { ColoradoTownsSystem, createColoradoTownsSystem } from './coloradoTowns';
 import { HighwaySystem, createHighwaySystem } from './highway';
-import { StructuresSystem, createStructuresSystem, getB29OrbitPose } from './structures';
+import {
+  B29FlightOverride,
+  StructuresSystem,
+  createStructuresSystem,
+  getB29OrbitPose,
+} from './structures';
 import { TerrainSystem, createTerrainSystem, getTerrainHeight } from './terrain';
 import { TownSystem, createTownSystem } from './town';
 
@@ -212,17 +217,6 @@ const REC_CRT_FRAG = /* glsl */ `
   }
 `;
 
-export interface ProjectedPin {
-  id: string;
-  label: string;
-  sublabel: string;
-  x: number; // px or 0..100%
-  y: number;
-  visible: boolean;
-  opacity: number;
-  status: 'intact' | 'hit' | 'vaporized' | 'landmark';
-}
-
 export interface HoveredPerson {
   id: string;
   name: string;
@@ -230,6 +224,8 @@ export interface HoveredPerson {
   x: number;
   y: number;
 }
+
+export type FlightCamMode = 'chase' | 'cockpit';
 
 export interface HudSnapshot {
   t: number;
@@ -264,6 +260,13 @@ export interface HudSnapshot {
   casualties: CasualtySummary;
   peopleStates: Record<string, PersonRuntimeState>;
 
+  // Flyable B-29 aircraft state
+  flightActive: boolean;
+  flightCamMode: FlightCamMode;
+  planeAltitudeM: number;
+  planeSpeedMs: number;
+  planeHeadingDeg: number;
+
   // Archival low-resolution recording cameras
   activeRecCamId: RecCameraId | null;
   recSignalLost: boolean;
@@ -280,7 +283,6 @@ export interface HudSnapshot {
   yieldDisplay: string;
 
   muted: boolean;
-  pins: ProjectedPin[];
 }
 
 interface CameraPreset {
@@ -358,6 +360,18 @@ export class TrinityEngine {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
 
+  // Flyable B-29 state
+  private flightActive = false;
+  private flightCamMode: FlightCamMode = 'chase';
+  private planePos = new THREE.Vector3(-4200, 2400, 4200);
+  private planeYaw = 0;
+  private planePitch = -0.02;
+  private planeRoll = -0.09;
+  private planeSpeed = 165;
+  private planeTurnRate = 0;
+  private planeTurbulenceTimer = -1;
+  private planeTurbulenceStrength = 0;
+
   // Smooth short-hop camera transition
   private transition: {
     startPos: THREE.Vector3;
@@ -398,6 +412,19 @@ export class TrinityEngine {
   private _recPos = new THREE.Vector3();
   private _recDir = new THREE.Vector3();
   private _recTarget = new THREE.Vector3();
+  private _planeFwd = new THREE.Vector3();
+  private _planeUp = new THREE.Vector3();
+  private _planeQuat = new THREE.Quaternion();
+  private _planeEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private _planeCamPos = new THREE.Vector3();
+  private _planeCamTarget = new THREE.Vector3();
+  private _b29Override: B29FlightOverride = {
+    pos: new THREE.Vector3(),
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    hideModel: false,
+  };
   private _onHudUpdate: (snap: HudSnapshot) => void;
   private _onFirstInteract?: () => void;
 
@@ -506,6 +533,7 @@ export class TrinityEngine {
     this.renderer.domElement.addEventListener('pointerdown', this.onCanvasPointerDown);
     this.renderer.domElement.addEventListener('pointermove', this.onCanvasPointerMove);
     this.renderer.domElement.addEventListener('pointerleave', this.onCanvasPointerLeave);
+    this.renderer.domElement.addEventListener('wheel', this.onCanvasWheel, { passive: false });
     window.addEventListener('pointerup', this.onCanvasPointerUp);
     window.addEventListener('pointercancel', this.onCanvasPointerUp);
     window.addEventListener('keydown', this.onFirstPersonKeyDown);
@@ -653,24 +681,24 @@ export class TrinityEngine {
         fov: 46,
       },
       co_starkville: {
-        pos: new THREE.Vector3(SITES.co_starkville.x + 62, stY + 14, SITES.co_starkville.z + 52),
-        target: new THREE.Vector3(SITES.co_starkville.x - 4, stY + 10, SITES.co_starkville.z),
-        fov: 44,
+        pos: new THREE.Vector3(SITES.co_starkville.x - 75, stY + 13, SITES.co_starkville.z - 60),
+        target: new THREE.Vector3(SITES.co_starkville.x + 70, stY + 14, SITES.co_starkville.z + 120),
+        fov: 46,
       },
       co_salida: {
-        pos: new THREE.Vector3(SITES.co_salida.x + 65, saY + 14, SITES.co_salida.z - 52),
-        target: new THREE.Vector3(SITES.co_salida.x - 4, saY + 10, SITES.co_salida.z),
-        fov: 44,
+        pos: new THREE.Vector3(SITES.co_salida.x - 75, saY + 13, SITES.co_salida.z + 65),
+        target: new THREE.Vector3(SITES.co_salida.x + 70, saY + 14, SITES.co_salida.z - 125),
+        fov: 46,
       },
       co_silverton: {
-        pos: new THREE.Vector3(SITES.co_silverton.x + 65, siY + 14, SITES.co_silverton.z + 52),
-        target: new THREE.Vector3(SITES.co_silverton.x - 4, siY + 10, SITES.co_silverton.z),
-        fov: 44,
+        pos: new THREE.Vector3(SITES.co_silverton.x - 75, siY + 13, SITES.co_silverton.z - 60),
+        target: new THREE.Vector3(SITES.co_silverton.x + 75, siY + 14, SITES.co_silverton.z + 125),
+        fov: 46,
       },
       co_trinidad: {
-        pos: new THREE.Vector3(SITES.co_trinidad.x + 65, trY + 14, SITES.co_trinidad.z + 52),
-        target: new THREE.Vector3(SITES.co_trinidad.x - 4, trY + 10, SITES.co_trinidad.z),
-        fov: 44,
+        pos: new THREE.Vector3(SITES.co_trinidad.x - 75, trY + 13, SITES.co_trinidad.z - 60),
+        target: new THREE.Vector3(SITES.co_trinidad.x + 75, trY + 14, SITES.co_trinidad.z + 125),
+        fov: 46,
       },
     };
   }
@@ -713,7 +741,7 @@ export class TrinityEngine {
   private onCanvasPointerDown = (event: PointerEvent): void => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     this.pointerDownAt = { x: event.clientX, y: event.clientY };
-    if (this.possessedId) {
+    if (this.possessedId || this.flightActive) {
       this.lookDragging = true;
       this.lastLookX = event.clientX;
       this.lastLookY = event.clientY;
@@ -722,6 +750,17 @@ export class TrinityEngine {
   };
 
   private onCanvasPointerMove = (event: PointerEvent): void => {
+    if (this.flightActive) {
+      if (!this.lookDragging) return;
+      const dx = event.clientX - this.lastLookX;
+      const dy = event.clientY - this.lastLookY;
+      this.planeYaw -= dx * 0.0038;
+      this.planeTurnRate = clamp(-dx * 0.04, -1.2, 1.2);
+      this.planePitch = clamp(this.planePitch - dy * 0.0032, -1.05, 1.05);
+      this.lastLookX = event.clientX;
+      this.lastLookY = event.clientY;
+      return;
+    }
     if (this.possessedId) {
       if (!this.lookDragging) return;
       this.lookYaw -= (event.clientX - this.lastLookX) * 0.0031;
@@ -742,8 +781,14 @@ export class TrinityEngine {
     }
   };
 
+  private onCanvasWheel = (event: WheelEvent): void => {
+    if (!this.flightActive) return;
+    event.preventDefault();
+    this.planeSpeed = clamp(this.planeSpeed - event.deltaY * 0.22, 45, 720);
+  };
+
   private onCanvasPointerLeave = (): void => {
-    if (this.possessedId || !this.hoveredPersonId) return;
+    if (this.possessedId || this.flightActive || !this.hoveredPersonId) return;
     this.hoveredPersonId = null;
     this.renderer.domElement.style.cursor = 'grab';
     this.pushHud(true);
@@ -760,20 +805,50 @@ export class TrinityEngine {
     }
     const down = this.pointerDownAt;
     this.pointerDownAt = null;
-    if (!down || this.possessedId || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6) return;
+    if (
+      !down ||
+      this.possessedId ||
+      this.flightActive ||
+      Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6
+    ) {
+      return;
+    }
     const id = this.pickPersonAt(event.clientX, event.clientY);
     if (id) this.possessPerson(id);
   };
 
   private onFirstPersonKeyDown = (event: KeyboardEvent): void => {
-    if (!this.possessedId) return;
+    if (!this.possessedId && !this.flightActive) return;
     if (event.code === 'Escape') {
       event.preventDefault();
-      this.releasePerson();
+      if (this.flightActive) this.exitFlight();
+      else this.releasePerson();
       return;
     }
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown'].includes(event.code)) {
+    if (this.flightActive && event.code === 'KeyV' && !event.repeat) {
+      event.preventDefault();
+      this.toggleFlightCameraMode();
+      return;
+    }
+    if (
+      [
+        'KeyW',
+        'KeyA',
+        'KeyS',
+        'KeyD',
+        'KeyQ',
+        'KeyE',
+        'ShiftLeft',
+        'ShiftRight',
+        'ArrowUp',
+        'ArrowDown',
+        'ArrowLeft',
+        'ArrowRight',
+        'Equal',
+        'Minus',
+      ].includes(event.code)
+    ) {
       event.preventDefault();
       this.heldKeys.add(event.code);
     }
@@ -790,13 +865,206 @@ export class TrinityEngine {
   };
 
   public setMovementInput(code: string, pressed: boolean): void {
-    if (!this.possessedId) return;
+    if (!this.possessedId && !this.flightActive) return;
     if (pressed) this.heldKeys.add(code);
     else this.heldKeys.delete(code);
   }
 
   public isPossessing(): boolean {
     return this.possessedId !== null;
+  }
+
+  public isFlying(): boolean {
+    return this.flightActive;
+  }
+
+  public toggleFlight(): void {
+    if (this.flightActive) this.exitFlight(true);
+    else this.startFlight();
+  }
+
+  public toggleFlightCameraMode(): void {
+    if (!this.flightActive) return;
+    this.flightCamMode = this.flightCamMode === 'chase' ? 'cockpit' : 'chase';
+    this.camera.fov = this.flightCamMode === 'cockpit' ? 68 : 56;
+    this.camera.updateProjectionMatrix();
+    this.updateFlightCamera();
+    this.pushHud(true);
+  }
+
+  public startFlight(): void {
+    if (this.flightActive) return;
+    this.audio.unlock();
+    this.markInteracted();
+    if (this.possessedId) this.releasePerson(false);
+    this.activeRecCamId = null;
+    if (!this.returnView) {
+      this.returnView = {
+        pos: this.camera.position.clone().sub(this._shakeOffset),
+        target: this.controls.target.clone().sub(this._shakeOffset),
+        fov: this.camera.fov,
+        vantageId: this.activeVantage,
+        autoTrackEngaged: this.autoTrackEngaged,
+      };
+    }
+
+    const yieldKt = getYieldConfig(this.activeYieldId).yieldKt;
+    getB29OrbitPose(0, this.simTime, yieldKt, this.planePos, this._planeFwd);
+    this.planeYaw = Math.atan2(this._planeFwd.x, this._planeFwd.z);
+    this.planePitch = -0.02;
+    this.planeRoll = -0.09;
+    this.planeSpeed = 165;
+    this.planeTurnRate = 0;
+    this.planeTurbulenceTimer = -1;
+    this.planeTurbulenceStrength = 0;
+
+    this.flightActive = true;
+    this.flightCamMode = 'chase';
+    this.hoveredPersonId = null;
+    this.transition = null;
+    this.heldKeys.clear();
+    this.controls.enabled = false;
+    this._shakeOffset.set(0, 0, 0);
+    this.renderer.domElement.style.cursor = 'crosshair';
+    this.camera.fov = 56;
+    this.camera.updateProjectionMatrix();
+    this.updateFlightCamera();
+
+    const arrival = getShockArrivalTime(this.getCameraDistFromGZ(), yieldKt);
+    this.shockHitFlag = this.simTime >= arrival;
+    this.shockShakeTimer = -1;
+    this.audio.resetTriggers(this.simTime, arrival);
+    this.pushHud(true);
+  }
+
+  public exitFlight(restoreView = true): void {
+    if (!this.flightActive) return;
+    this.flightActive = false;
+    this.lookDragging = false;
+    this.heldKeys.clear();
+    this.controls.enabled = true;
+    this.renderer.domElement.style.cursor = 'grab';
+    this._shakeOffset.set(0, 0, 0);
+
+    if (restoreView && this.returnView) {
+      this.camera.position.copy(this.returnView.pos);
+      this.controls.target.copy(this.returnView.target);
+      this.camera.fov = this.returnView.fov;
+      this.activeVantage = this.returnView.vantageId;
+      this.autoTrackEngaged = this.returnView.autoTrackEngaged;
+      this.camera.updateProjectionMatrix();
+      this.controls.update();
+    }
+    this.returnView = null;
+    const arrival = getShockArrivalTime(
+      this.getCameraDistFromGZ(),
+      getYieldConfig(this.activeYieldId).yieldKt
+    );
+    this.shockHitFlag = this.simTime >= arrival;
+    this.shockShakeTimer = -1;
+    this.audio.resetTriggers(this.simTime, arrival);
+    this.pushHud(true);
+  }
+
+  private stepFlightPhysics(rawDt: number): void {
+    const pitchInput =
+      Number(this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) -
+      Number(this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown'));
+    const turnInput =
+      Number(this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) -
+      Number(this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight'));
+    const throttleInput =
+      Number(this.heldKeys.has('KeyE') || this.heldKeys.has('Equal')) -
+      Number(this.heldKeys.has('KeyQ') || this.heldKeys.has('Minus'));
+    const boosting = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
+
+    if (throttleInput !== 0) {
+      this.planeSpeed = clamp(this.planeSpeed + throttleInput * 190 * rawDt, 45, 720);
+    }
+
+    const effectiveSpeed = boosting ? Math.min(1500, Math.max(this.planeSpeed * 2.8, 520)) : this.planeSpeed;
+
+    // Smooth coordinated pitch & yaw turning
+    this.planePitch = clamp(this.planePitch + pitchInput * 0.85 * rawDt, -1.05, 1.05);
+    if (turnInput !== 0) {
+      this.planeYaw += turnInput * 0.92 * rawDt;
+      this.planeTurnRate = lerp(this.planeTurnRate, turnInput * 0.95, 1 - Math.exp(-rawDt * 7));
+    } else if (!this.lookDragging) {
+      this.planeTurnRate *= Math.exp(-rawDt * 5.5);
+    }
+
+    // Shockwave turbulence buffeting when wave strikes aircraft
+    let turbRoll = 0;
+    let turbPitch = 0;
+    if (this.planeTurbulenceTimer >= 0) {
+      this.planeTurbulenceTimer += rawDt;
+      const env = Math.exp(-this.planeTurbulenceTimer * 1.45) * this.planeTurbulenceStrength;
+      if (env > 0.005) {
+        turbRoll = Math.sin(this.planeTurbulenceTimer * 17.0) * env * 0.42;
+        turbPitch = Math.cos(this.planeTurbulenceTimer * 13.0) * env * 0.18;
+      } else {
+        this.planeTurbulenceTimer = -1;
+      }
+    }
+
+    const targetRoll = clamp(-this.planeTurnRate * 0.65, -1.15, 1.15) + turbRoll;
+    this.planeRoll = lerp(this.planeRoll, targetRoll, 1 - Math.exp(-rawDt * 7.5));
+
+    const effPitch = clamp(this.planePitch + turbPitch, -1.1, 1.1);
+    const cosP = Math.cos(effPitch);
+    this._planeFwd.set(Math.sin(this.planeYaw) * cosP, Math.sin(effPitch), Math.cos(this.planeYaw) * cosP);
+    this.planePos.addScaledVector(this._planeFwd, effectiveSpeed * rawDt);
+
+    // Keep within 270 km world bounds and above terrain floor
+    this.planePos.x = clamp(this.planePos.x, -126000, 126000);
+    this.planePos.z = clamp(this.planePos.z, -126000, 126000);
+    this.planePos.y = Math.min(this.planePos.y, 92000);
+
+    const gnd = getTerrainHeight(this.planePos.x, this.planePos.z, this.activeMapId);
+    const minAlt = gnd + 12.0;
+    if (this.planePos.y < minAlt) {
+      this.planePos.y = minAlt;
+      if (this.planePitch < 0) {
+        this.planePitch *= Math.exp(-rawDt * 10);
+      }
+    }
+  }
+
+  private updateFlightCamera(): void {
+    const cosP = Math.cos(this.planePitch);
+    this._planeFwd.set(
+      Math.sin(this.planeYaw) * cosP,
+      Math.sin(this.planePitch),
+      Math.cos(this.planeYaw) * cosP
+    );
+    this._planeEuler.set(-this.planePitch, this.planeYaw, this.planeRoll, 'YXZ');
+    this._planeQuat.setFromEuler(this._planeEuler);
+    this._planeUp.set(0, 1, 0).applyQuaternion(this._planeQuat);
+    // Blend world up and aircraft up for smooth horizon clarity
+    this._planeUp.lerp(THREE.Object3D.DEFAULT_UP, 0.72).normalize();
+
+    if (this.flightCamMode === 'cockpit') {
+      this._planeCamPos.copy(this.planePos).addScaledVector(this._planeFwd, 15.2).addScaledVector(this._planeUp, 1.1);
+      this._planeCamTarget.copy(this._planeCamPos).addScaledVector(this._planeFwd, 180);
+    } else {
+      this._planeCamPos
+        .copy(this.planePos)
+        .addScaledVector(this._planeFwd, -52)
+        .addScaledVector(this._planeUp, 14.5);
+      this._planeCamTarget
+        .copy(this.planePos)
+        .addScaledVector(this._planeFwd, 48)
+        .addScaledVector(this._planeUp, 3.0);
+    }
+
+    const gnd = getTerrainHeight(this._planeCamPos.x, this._planeCamPos.z, this.activeMapId);
+    if (this._planeCamPos.y < gnd + 3.0) {
+      this._planeCamPos.y = gnd + 3.0;
+    }
+
+    this.camera.position.copy(this._planeCamPos);
+    this.controls.target.copy(this._planeCamTarget);
+    this.camera.lookAt(this._planeCamTarget);
   }
 
   public possessNearestPerson(): void {
@@ -821,6 +1089,7 @@ export class TrinityEngine {
 
   public possessPerson(id: string): void {
     if (this.possessedId === id) return;
+    if (this.flightActive) this.exitFlight(false);
     if (!this.returnView) {
       this.returnView = {
         pos: this.camera.position.clone().sub(this._shakeOffset),
@@ -944,7 +1213,7 @@ export class TrinityEngine {
     this.audio.resetTriggers(this.simTime, arrival);
 
     // If Auto-Track is engaged and user scrubs, snap camera smoothly to matching frame
-    if (!this.possessedId && this.activeVantage === 'auto' && this.autoTrackEngaged) {
+    if (!this.possessedId && !this.flightActive && this.activeVantage === 'auto' && this.autoTrackEngaged) {
       this.computeAutoTrackPose(this.simTime, this._desiredAutoPos, this._desiredAutoTarget);
       this.camera.position.copy(this._desiredAutoPos);
       this.controls.target.copy(this._desiredAutoTarget);
@@ -983,7 +1252,7 @@ export class TrinityEngine {
     this.shockShakeTimer = -1;
     this.audio.resetTriggers(this.simTime, arrival);
 
-    if (!this.possessedId && this.activeVantage === 'auto' && this.autoTrackEngaged) {
+    if (!this.possessedId && !this.flightActive && this.activeVantage === 'auto' && this.autoTrackEngaged) {
       this.computeAutoTrackPose(this.simTime, this._desiredAutoPos, this._desiredAutoTarget);
       this.camera.position.copy(this._desiredAutoPos);
       this.controls.target.copy(this._desiredAutoTarget);
@@ -997,6 +1266,7 @@ export class TrinityEngine {
     if (this.activeMapId === mapId) return;
     this.audio.unlock();
     this.markInteracted();
+    if (this.flightActive) this.exitFlight(false);
     if (this.possessedId) this.releasePerson(false);
 
     this.scene.remove(this.detonation.group);
@@ -1047,6 +1317,9 @@ export class TrinityEngine {
   public setRecCamera(id: RecCameraId | null): void {
     this.audio.unlock();
     this.markInteracted();
+    if (id && this.flightActive) {
+      this.exitFlight(false);
+    }
     if (id && this.possessedId) {
       this.releasePerson(false);
     }
@@ -1056,7 +1329,7 @@ export class TrinityEngine {
       this.controls.enabled = false;
       this.hoveredPersonId = null;
     } else {
-      this.controls.enabled = !this.possessedId;
+      this.controls.enabled = !this.possessedId && !this.flightActive;
     }
     this.lastPipRenderMs = -1000;
     this.pushHud(true);
@@ -1094,6 +1367,7 @@ export class TrinityEngine {
     this.markInteracted();
     this.activeRecCamId = null;
     this.controls.enabled = true;
+    if (this.flightActive) this.exitFlight(false);
     if (this.possessedId) this.releasePerson(false);
     const instant =
       this.camera.position.distanceTo(this.presets[id].pos) > 550 ||
@@ -1180,7 +1454,17 @@ export class TrinityEngine {
   private getCameraDistFromGZ(): number {
     if (this.activeRecCamId) {
       const def = RECORDING_CAMERAS.find((c) => c.id === this.activeRecCamId);
-      if (def) return def.isAerial ? Math.hypot(5940, 2400) : Math.hypot(def.pos[0], def.pos[2]);
+      if (def) {
+        if (def.isAerial) {
+          return this.flightActive
+            ? Math.hypot(this.planePos.x, this.planePos.y - BURST_HEIGHT_M, this.planePos.z)
+            : Math.hypot(5940, 2400);
+        }
+        return Math.hypot(def.pos[0], def.pos[2]);
+      }
+    }
+    if (this.flightActive) {
+      return Math.hypot(this.planePos.x, this.planePos.y - BURST_HEIGHT_M, this.planePos.z);
     }
     return Math.hypot(this.camera.position.x, this.camera.position.z);
   }
@@ -1198,7 +1482,11 @@ export class TrinityEngine {
     syncRoll: number;
     empBurst: number;
   } {
-    const distM = camDef.isAerial ? Math.hypot(5940, 2400) : Math.hypot(camDef.pos[0], camDef.pos[2]);
+    const distM = camDef.isAerial
+      ? this.flightActive
+        ? Math.hypot(this.planePos.x, this.planePos.y - BURST_HEIGHT_M, this.planePos.z)
+        : Math.hypot(5940, 2400)
+      : Math.hypot(camDef.pos[0], camDef.pos[2]);
     const arrivalS = getShockArrivalTime(distM, yieldKt);
     const psi = getPeakOverpressurePsi(distM, yieldKt);
     const engulfed =
@@ -1225,7 +1513,11 @@ export class TrinityEngine {
     yieldKt: number
   ): void {
     if (camDef.isAerial) {
-      getB29OrbitPose(0, this.simTime, yieldKt, this._recPos, this._recDir);
+      if (this.flightActive) {
+        this._recPos.copy(this.planePos);
+      } else {
+        getB29OrbitPose(0, this.simTime, yieldKt, this._recPos, this._recDir);
+      }
       this._recPos.y -= 2.4;
       this._recTarget.set(
         camDef.lookAt[0],
@@ -1330,13 +1622,19 @@ export class TrinityEngine {
     }
     this.flashWhiteImpulse *= Math.exp(-rawDt * 5.2);
 
+    if (this.flightActive) {
+      this.stepFlightPhysics(rawDt);
+    }
+
     // 4. Camera transition or Auto-Track update
     // Remove previous frame's seismic shake before updating controls
     this.camera.position.sub(this._shakeOffset);
     this.controls.target.sub(this._shakeOffset);
     this._shakeOffset.set(0, 0, 0);
 
-    if (this.possessedId) {
+    if (this.flightActive) {
+      this.updateFlightCamera();
+    } else if (this.possessedId) {
       this.updateFirstPersonCamera();
     } else if (this.transition) {
       this.transition.elapsed += rawDt;
@@ -1354,7 +1652,7 @@ export class TrinityEngine {
       this.controls.target.lerp(this._desiredAutoTarget, rate);
     }
 
-    if (!this.possessedId) this.controls.update();
+    if (!this.possessedId && !this.flightActive) this.controls.update();
 
     // Prevent camera from dipping beneath terrain
     const groundAtCam = getTerrainHeight(
@@ -1371,7 +1669,11 @@ export class TrinityEngine {
     // Dynamic near plane for razor-sharp depth buffer precision across 0.25 m voxels to 26 km mountains
     const altAboveGround = Math.max(2.0, this.camera.position.y - groundAtCam);
     const distToTarget = this.camera.position.distanceTo(this.controls.target);
-    const targetNear = clamp(Math.min(altAboveGround * 0.22, distToTarget * 0.015), 0.35, 16.0);
+    const targetNear = this.flightActive
+      ? this.flightCamMode === 'cockpit'
+        ? 0.65
+        : clamp(altAboveGround * 0.18, 0.8, 12.0)
+      : clamp(Math.min(altAboveGround * 0.22, distToTarget * 0.015), 0.35, 16.0);
     if (Math.abs(this.camera.near - targetNear) / this.camera.near > 0.08) {
       this.camera.near = targetNear;
       this.camera.updateProjectionMatrix();
@@ -1386,6 +1688,10 @@ export class TrinityEngine {
       this.shockHitFlag = true;
       this.shockShakeTimer = 0;
       this.shockShakeStrength = clamp(Math.log10(1 + camPeakPsi * 4.5) * 0.55, 0.14, 1.35);
+      if (this.flightActive) {
+        this.planeTurbulenceTimer = 0;
+        this.planeTurbulenceStrength = clamp(Math.log10(1 + camPeakPsi * 3.0) * 0.85, 0.18, 1.4);
+      }
     } else if (this.simTime < camArrivalS) {
       this.shockHitFlag = false;
     }
@@ -1423,12 +1729,22 @@ export class TrinityEngine {
       this.environment.fogZenith,
       this.wallTime
     );
+    let flightOverride: B29FlightOverride | null = null;
+    if (this.flightActive) {
+      this._b29Override.pos.copy(this.planePos);
+      this._b29Override.yaw = this.planeYaw;
+      this._b29Override.pitch = this.planePitch;
+      this._b29Override.roll = this.planeRoll;
+      this._b29Override.hideModel = this.flightCamMode === 'cockpit';
+      flightOverride = this._b29Override;
+    }
     this.structures.update(
       blast,
       this.wallTime,
       dawnProgress,
       this.environment.fogWest,
-      this.environment.fogEast
+      this.environment.fogEast,
+      flightOverride
     );
     this.town.update(blast, this.wallTime, dawnProgress);
     this.highway.update(blast, this.wallTime, dawnProgress);
@@ -1546,73 +1862,16 @@ export class TrinityEngine {
     const camArrivalS = getShockArrivalTime(camDistM, yieldCfg.yieldKt);
     const camPeakPsi = getPeakOverpressurePsi(camDistM, yieldCfg.yieldKt);
 
-    // Project 3D landmark pins cleanly into screen percentages
-    const pins: ProjectedPin[] = LANDMARK_LIST.map((site) => {
-      const sy = getTerrainHeight(site.x, site.z, this.activeMapId) + site.heightOffsetM;
-      this._proj.set(site.x, sy, site.z);
-      const distToCam = this.camera.position.distanceTo(this._proj);
-      this._proj.project(this.camera);
-      const inFront = this._proj.z >= -1 && this._proj.z <= 1;
-      const xPct = (this._proj.x * 0.5 + 0.5) * 100;
-      const yPct = (-this._proj.y * 0.5 + 0.5) * 100;
-      const onScreen = inFront && xPct > 3 && xPct < 97 && yPct > 6 && yPct < 88;
-      // Hide pin if right on top of camera or obscured by blinding peak flash
-      const tooClose = distToCam < 22;
-      const distFade = clamp(1.0 - (distToCam - 75000) / 55000, 0.42, 1.0);
-      const flashFade = 1.0 - clamp(this.flashWhiteImpulse * 1.4, 0, 0.92);
-      // Hide GZ Tower pin once engulfed by huge mushroom cloud unless looking closely at crater
-      const hideGZ = site.id === 'gz' && blast.detonated && this.simTime < 12 && distToCam > 180;
-
-      const siteArrivalS = getShockArrivalTime(site.distanceM, yieldCfg.yieldKt);
-      const sitePeakPsi = getPeakOverpressurePsi(site.distanceM, yieldCfg.yieldKt);
-      const engulfedR = blast.detonated ? Math.max(blast.craterRadius, blast.earlyFireballRadius * 0.9) : 0;
-
-      let status: ProjectedPin['status'] = 'intact';
-      let sublabel =
-        site.distanceM < 10
-          ? '0 m'
-          : site.distanceM >= 1000
-          ? `${(site.distanceM / 1000).toFixed(1)} km`
-          : `${Math.round(site.distanceM)} m`;
-      if (site.id === 'oscura') {
-        status = 'landmark';
-      } else if (site.id === 'gz') {
-        if (blast.detonated && this.simTime > 0.002) {
-          status = 'vaporized';
-          sublabel = 'TRINITITE CRATER';
-        }
-      } else if (blast.detonated && site.distanceM < engulfedR) {
-        status = 'vaporized';
-        sublabel = 'INSIDE FIREBALL';
-      } else if (this.simTime >= siteArrivalS) {
-        status = 'hit';
-        sublabel = `${sublabel} · ${sitePeakPsi.toFixed(sitePeakPsi >= 10 ? 0 : 1)} PSI`;
-      } else if (blast.detonated) {
-        const eta = Math.max(0, siteArrivalS - this.simTime);
-        sublabel = `${sublabel} · −${eta.toFixed(1)}s`;
-      }
-
-      return {
-        id: site.id,
-        label: site.shortLabel,
-        sublabel,
-        x: xPct,
-        y: yPct,
-        visible: onScreen && !tooClose && !hideGZ,
-        opacity: distFade * flashFade,
-        status,
-      };
-    });
-
     const camInsideFireball =
       blast.detonated &&
       this.simTime < 4.0 &&
       this._proj.set(0, blast.capCenterY, 0).distanceTo(this.camera.position) < blast.capRadius * 0.92;
 
     const possessed = PEOPLE_CATALOG.find((person) => person.id === this.possessedId);
-    const hovered = this.possessedId
-      ? null
-      : PEOPLE_CATALOG.find((person) => person.id === this.hoveredPersonId);
+    const hovered =
+      this.possessedId || this.flightActive
+        ? null
+        : PEOPLE_CATALOG.find((person) => person.id === this.hoveredPersonId);
     const pStatesList = this.people.getAgentStates();
     const peopleStates: Record<string, PersonRuntimeState> = {};
     for (let i = 0; i < pStatesList.length; i++) {
@@ -1627,6 +1886,17 @@ export class TrinityEngine {
     const pipDef = RECORDING_CAMERAS.find((c) => c.id === this.pipCamId) ?? RECORDING_CAMERAS[0];
     const activeRecSig = activeRecDef ? this.computeRecSignal(activeRecDef, blast, yieldCfg.yieldKt) : null;
     const pipSig = this.computeRecSignal(pipDef, blast, yieldCfg.yieldKt);
+
+    const boosting =
+      this.flightActive && (this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight'));
+    const planeDispSpeed = boosting
+      ? Math.min(1500, Math.max(this.planeSpeed * 2.8, 520))
+      : this.planeSpeed;
+    const planeGroundY = this.flightActive
+      ? getTerrainHeight(this.planePos.x, this.planePos.z, this.activeMapId)
+      : 0;
+    const headingDeg =
+      ((Math.round(180 - (this.planeYaw * 180) / Math.PI) % 360) + 360) % 360;
 
     this._onHudUpdate({
       t: this.simTime,
@@ -1665,6 +1935,11 @@ export class TrinityEngine {
         : null,
       casualties: this.people.getCasualtySummary(),
       peopleStates,
+      flightActive: this.flightActive,
+      flightCamMode: this.flightCamMode,
+      planeAltitudeM: this.flightActive ? Math.max(0, this.planePos.y - planeGroundY) : 0,
+      planeSpeedMs: this.flightActive ? planeDispSpeed : 0,
+      planeHeadingDeg: headingDeg,
       activeRecCamId: this.activeRecCamId,
       recSignalLost: activeRecSig?.signalLost ?? false,
       recStaticLevel: activeRecSig?.staticLevel ?? 0,
@@ -1678,7 +1953,6 @@ export class TrinityEngine {
       yieldName: yieldCfg.name,
       yieldDisplay: yieldCfg.yieldDisplay,
       muted: this.audio.isMuted(),
-      pins,
     });
   }
 
@@ -1689,6 +1963,7 @@ export class TrinityEngine {
     this.renderer.domElement.removeEventListener('pointerdown', this.onCanvasPointerDown);
     this.renderer.domElement.removeEventListener('pointermove', this.onCanvasPointerMove);
     this.renderer.domElement.removeEventListener('pointerleave', this.onCanvasPointerLeave);
+    this.renderer.domElement.removeEventListener('wheel', this.onCanvasWheel);
     window.removeEventListener('pointerup', this.onCanvasPointerUp);
     window.removeEventListener('pointercancel', this.onCanvasPointerUp);
     window.removeEventListener('keydown', this.onFirstPersonKeyDown);

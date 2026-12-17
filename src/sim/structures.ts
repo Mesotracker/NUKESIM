@@ -302,6 +302,14 @@ interface BridgeEntry {
   minPsi: number;
 }
 
+export interface B29FlightOverride {
+  pos: THREE.Vector3;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  hideModel?: boolean;
+}
+
 export interface StructuresSystem {
   group: THREE.Group;
   guyWireAnchors: Array<{ top: THREE.Vector3; bottom: THREE.Vector3; dir: THREE.Vector3; length: number }>;
@@ -310,7 +318,8 @@ export interface StructuresSystem {
     wallTime: number,
     dawnProgress: number,
     fogWest: THREE.Color,
-    fogEast: THREE.Color
+    fogEast: THREE.Color,
+    b29Flight?: B29FlightOverride | null
   ) => void;
   setYield: (yieldKt: number) => void;
   dispose: () => void;
@@ -1872,7 +1881,8 @@ export function createStructuresSystem(
     wallTime: number,
     dawnProgress: number,
     fogWest: THREE.Color,
-    fogEast: THREE.Color
+    fogEast: THREE.Color,
+    b29Flight?: B29FlightOverride | null
   ) => {
     if (Math.abs(blast.yieldKt - activeYieldKt) > 1e-4) {
       setYield(blast.yieldKt);
@@ -1920,16 +1930,23 @@ export function createStructuresSystem(
       radarDish.rotation.y = wallTime * 0.65;
     }
 
-    // Orbiting B-29 observation bombers
+    // Orbiting / Player-Piloted B-29 observation bombers
     for (let i = 0; i < b29Aircraft.length; i++) {
       const ac = b29Aircraft[i];
-      getB29OrbitPose(i, t, activeYieldKt, _b29Pos, _b29Dir);
-      ac.root.position.copy(_b29Pos);
-      const yaw = Math.atan2(_b29Dir.x, _b29Dir.z);
-      const bank = i === 0 ? -0.09 : 0.08;
-      ac.root.rotation.set(0, yaw, bank, 'YXZ');
+      if (i === 0 && b29Flight) {
+        ac.root.visible = !b29Flight.hideModel;
+        ac.root.position.copy(b29Flight.pos);
+        ac.root.rotation.set(-b29Flight.pitch, b29Flight.yaw, b29Flight.roll, 'YXZ');
+      } else {
+        ac.root.visible = true;
+        getB29OrbitPose(i, t, activeYieldKt, _b29Pos, _b29Dir);
+        ac.root.position.copy(_b29Pos);
+        const yaw = Math.atan2(_b29Dir.x, _b29Dir.z);
+        const bank = i === 0 ? -0.09 : 0.08;
+        ac.root.rotation.set(0, yaw, bank, 'YXZ');
+      }
       for (let p = 0; p < ac.props.length; p++) {
-        ac.props[p].rotation.z = wallTime * 42.0 + p * 1.2;
+        ac.props[p].rotation.z = wallTime * 48.0 + p * 1.2;
       }
     }
 

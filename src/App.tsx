@@ -4,9 +4,9 @@ import {
   ChevronRight,
   Crosshair,
   LogOut,
-  MapPin,
   Maximize2,
   Pause,
+  Plane,
   Play,
   RotateCcw,
   Tv,
@@ -58,22 +58,6 @@ function formatScale(s: number): string {
   if (s >= 10) return `${Math.round(s)}×`;
   return `${s.toFixed(1)}×`;
 }
-
-const PIN_TO_VANTAGE: Record<string, VantageId> = {
-  gz: 'tower',
-  jumbo: 'jumbo',
-  sheds: 'sheds',
-  town: 'town',
-  ranch: 'ranch',
-  highway4k: 'highway4k',
-  weststop: 'highway4k',
-  s10000: 's10000',
-  co_starkville: 'co_starkville',
-  co_salida: 'co_salida',
-  co_silverton: 'co_silverton',
-  co_trinidad: 'co_trinidad',
-  oscura: 'aerial',
-};
 
 const PEOPLE_SITES = Array.from(new Set(PEOPLE_CATALOG.map((person) => person.site)));
 
@@ -144,6 +128,11 @@ const INITIAL_HUD: HudSnapshot = {
     vaporized: 0,
   },
   peopleStates: {},
+  flightActive: false,
+  flightCamMode: 'chase',
+  planeAltitudeM: 0,
+  planeSpeedMs: 0,
+  planeHeadingDeg: 0,
   activeRecCamId: null,
   recSignalLost: false,
   recStaticLevel: 0,
@@ -157,7 +146,6 @@ const INITIAL_HUD: HudSnapshot = {
   yieldName: 'TRINITY',
   yieldDisplay: '21.0 KT',
   muted: false,
-  pins: [],
 };
 
 export function App() {
@@ -165,12 +153,10 @@ export function App() {
   const engineRef = useRef<TrinityEngine | null>(null);
   const pipScreenRef = useRef<HTMLDivElement | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [showPins, setShowPins] = useState(true);
   const [showData, setShowData] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
   const [showHint, setShowHint] = useState(true);
-  const [isScrubbing, setIsScrubbing] = useState(false);
   const [showPeople, setShowPeople] = useState(false);
   const [showCams, setShowCams] = useState(false);
   const topRightMenuRef = useRef<HTMLDivElement | null>(null);
@@ -220,6 +206,16 @@ export function App() {
   const handleRelease = useCallback(() => {
     setShowPeople(false);
     engineRef.current?.releasePerson();
+  }, []);
+
+  const handleToggleFlight = useCallback(() => {
+    setShowPeople(false);
+    setShowCams(false);
+    engineRef.current?.toggleFlight();
+  }, []);
+
+  const handleToggleFlightCam = useCallback(() => {
+    engineRef.current?.toggleFlightCameraMode();
   }, []);
 
   const handleTimeScale = useCallback((mode: TimeScaleMode) => {
@@ -322,21 +318,29 @@ export function App() {
       } else if (e.key === 'c' || e.key === 'C') {
         setShowPeople(false);
         setShowCams((v) => !v);
+      } else if (e.key === 'b' || e.key === 'B') {
+        setShowPeople(false);
+        setShowCams(false);
+        engineRef.current?.toggleFlight();
       } else if (e.key === 'f' || e.key === 'F') {
-        if (!engineRef.current?.isPossessing()) engineRef.current?.possessNearestPerson();
+        if (!engineRef.current?.isPossessing() && !engineRef.current?.isFlying()) {
+          engineRef.current?.possessNearestPerson();
+        }
       } else if (e.key === 'r' || e.key === 'R') {
         engineRef.current?.reset();
       } else if (e.key === 'm' || e.key === 'M') {
         engineRef.current?.toggleMute();
-      } else if (e.key === 'l' || e.key === 'L') {
-        setShowPins((v) => !v);
       } else if (e.key === 'd' || e.key === 'D') {
         setShowData((v) => !v);
-      } else if (!engineRef.current?.isPossessing() && /^[0-9savSAV]$/.test(e.key)) {
+      } else if (
+        !engineRef.current?.isPossessing() &&
+        !engineRef.current?.isFlying() &&
+        /^[0-9savSAV]$/.test(e.key)
+      ) {
         const vp = VANTAGE_POINTS.find((v) => v.key.toLowerCase() === e.key.toLowerCase());
         if (vp) engineRef.current?.setVantage(vp.id);
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-        if (engineRef.current?.isPossessing()) return;
+        if (engineRef.current?.isPossessing() || engineRef.current?.isFlying()) return;
         e.preventDefault();
         const curU = timeToSlider(simTimeRef.current);
         const step = e.shiftKey ? 0.04 : 0.012;
@@ -387,51 +391,8 @@ export function App() {
         <div className="absolute bottom-0 right-0 w-4 h-4 border-b border-r border-white/20" />
       </div>
 
-      {/* 3D-Projected Landmark Distance Pins */}
-      {showPins && !hud.possessedId && !hud.activeRecCamId && (
-        <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
-          {hud.pins.map((pin) => {
-            if (!pin.visible) return null;
-            const dotColor =
-              pin.status === 'vaporized'
-                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
-                : pin.status === 'hit'
-                ? 'bg-orange-400 shadow-[0_0_8px_rgba(251,146,60,0.9)]'
-                : pin.status === 'landmark'
-                ? 'bg-stone-300/70'
-                : 'bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.8)]';
-            const targetVantage = PIN_TO_VANTAGE[pin.id];
-            return (
-              <button
-                key={pin.id}
-                type="button"
-                onClick={() => targetVantage && handleVantage(targetVantage)}
-                style={{
-                  left: `${pin.x}%`,
-                  top: `${pin.y}%`,
-                  opacity: pin.opacity * (isScrubbing ? 0.55 : 0.92),
-                  transform: 'translate(-50%, -100%)',
-                }}
-                className="pointer-events-auto absolute flex flex-col items-center group transition-opacity duration-150 focus:outline-none"
-              >
-                <div className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-black/78 border border-white/14 group-hover:border-amber-300/55 group-hover:bg-black/92 transition-colors">
-                  <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
-                  <span className="font-mono-tech text-[10px] font-medium tracking-wider text-stone-100 whitespace-nowrap">
-                    {pin.label}
-                  </span>
-                  <span className="font-mono-tech text-[9px] text-stone-400 whitespace-nowrap">
-                    {pin.sublabel}
-                  </span>
-                </div>
-                <div className="w-px h-3 bg-gradient-to-b from-white/35 to-transparent" />
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {/* A single contextual hover label, instead of permanently labeling every resident. */}
-      {hud.hoveredPerson && !hud.possessedId && !hud.activeRecCamId && (
+      {hud.hoveredPerson && !hud.possessedId && !hud.flightActive && !hud.activeRecCamId && (
         <div
           className="pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-full rounded-md border border-amber-300/35 bg-[#10141b]/95 px-2.5 py-1.5 text-center"
           style={{ left: `${hud.hoveredPerson.x}%`, top: `${hud.hoveredPerson.y - 2}%` }}
@@ -482,7 +443,7 @@ export function App() {
         </div>
       )}
 
-      {hud.possessedId && (
+      {(hud.possessedId || (hud.flightActive && hud.flightCamMode === 'cockpit')) && (
         <div className="pointer-events-none fixed left-1/2 top-1/2 z-10 h-3 w-3 -translate-x-1/2 -translate-y-1/2">
           <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-stone-100/70 shadow-[0_0_5px_rgba(255,255,255,0.55)]" />
           <span className="absolute left-1/2 top-0 h-[3px] w-px -translate-x-1/2 bg-stone-100/35" />
@@ -596,6 +557,19 @@ export function App() {
           </button>
           <button
             type="button"
+            onClick={handleToggleFlight}
+            title="Pilot the B-29 observation plane (B)"
+            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer ${
+              hud.flightActive
+                ? 'border-sky-300/45 bg-sky-400/20 text-sky-200'
+                : 'border-transparent text-stone-300 hover:bg-white/8 hover:text-stone-100'
+            }`}
+          >
+            <Plane className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{hud.flightActive ? 'EXIT B-29' : 'FLY B-29'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setShowPeople(false);
               setShowCams((v) => !v);
@@ -634,19 +608,6 @@ export function App() {
           >
             <Activity className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">DATA</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowPins((v) => !v)}
-            title="Toggle site labels (L)"
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer ${
-              showPins
-                ? 'bg-white/14 text-stone-100 border border-white/20'
-                : 'text-stone-400 hover:bg-white/8 border border-transparent'
-            }`}
-          >
-            <MapPin className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">PINS</span>
           </button>
           <button
             type="button"
@@ -911,13 +872,15 @@ export function App() {
         </div>
       )}
 
-      {hud.possessedId && hud.possessedStatus !== 'dead' && hud.possessedStatus !== 'vaporized' && (
+      {((hud.possessedId && hud.possessedStatus !== 'dead' && hud.possessedStatus !== 'vaporized') ||
+        hud.flightActive) && (
         <div className="fixed bottom-[164px] left-4 z-20 grid grid-cols-3 gap-1.5 sm:hidden">
           {[
-            { code: 'KeyW', label: 'W', col: 'col-start-2' },
+            { code: 'KeyW', label: hud.flightActive ? 'UP' : 'W', col: 'col-start-2' },
             { code: 'KeyA', label: 'A', col: 'col-start-1' },
-            { code: 'KeyS', label: 'S', col: '' },
+            { code: 'KeyS', label: hud.flightActive ? 'DN' : 'S', col: '' },
             { code: 'KeyD', label: 'D', col: '' },
+            ...(hud.flightActive ? [{ code: 'ShiftLeft', label: 'JET', col: 'col-span-3 w-full' }] : []),
           ].map((key) => (
             <button
               key={key.code}
@@ -930,7 +893,7 @@ export function App() {
               onPointerCancel={() => engineRef.current?.setMovementInput(key.code, false)}
               onLostPointerCapture={() => engineRef.current?.setMovementInput(key.code, false)}
               style={{ touchAction: 'none' }}
-              className={`hud-glass flex h-9 w-9 items-center justify-center rounded-md font-mono-tech text-[11px] text-amber-100 active:bg-amber-400/25 ${key.col}`}
+              className={`hud-glass flex h-9 ${key.code === 'ShiftLeft' ? 'w-full' : 'w-9'} items-center justify-center rounded-md font-mono-tech text-[10px] text-amber-100 active:bg-amber-400/25 ${key.col}`}
             >
               {key.label}
             </button>
@@ -969,6 +932,7 @@ export function App() {
 
           {hud.vantageId === 'auto' && !hud.autoTrackEngaged && (
             !hud.possessedId &&
+            !hud.flightActive &&
             <button
               type="button"
               onClick={() => handleVantage('auto')}
@@ -977,6 +941,27 @@ export function App() {
               <Crosshair className="w-3 h-3" />
               FREE ORBIT · RE-LOCK TRACK
             </button>
+          )}
+
+          {hud.flightActive && (
+            <div className="pointer-events-auto hud-glass-subtle flex items-center gap-2 rounded-full border-sky-300/35 px-3 py-1 font-mono-tech text-[10px] tracking-wide text-stone-200 flex-wrap justify-center">
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-300" />
+              <span className="text-sky-200 font-semibold">B-29 PILOT</span>
+              <span className="text-stone-300">
+                ALT {formatDistance(hud.planeAltitudeM)} · {Math.round(hud.planeSpeedMs)} m/s · HDG{' '}
+                {String(hud.planeHeadingDeg).padStart(3, '0')}°
+              </span>
+              <button
+                type="button"
+                onClick={handleToggleFlightCam}
+                className="rounded border border-sky-300/35 bg-sky-400/15 px-1.5 py-0.5 text-[9px] text-sky-100 hover:bg-sky-400/30 cursor-pointer"
+              >
+                {hud.flightCamMode === 'chase' ? 'CHASE (V)' : 'COCKPIT (V)'}
+              </button>
+              <span className="hidden md:inline text-stone-400">
+                W/S Climb/Dive · A/D Turn · Q/E Speed · Shift Turbo · Drag Steer · Esc Exit
+              </span>
+            </div>
           )}
 
           {hud.possessedId && (
@@ -1005,9 +990,9 @@ export function App() {
             </div>
           )}
 
-          {showHint && !hud.detonated && !hud.possessedId && !hud.activeRecCamId && (
+          {showHint && !hud.detonated && !hud.possessedId && !hud.flightActive && !hud.activeRecCamId && (
             <div className="hud-glass-subtle px-3 py-1 rounded-full font-mono-tech text-[10px] tracking-wide text-stone-300/85 transition-opacity duration-700">
-              Drag to orbit · Space to detonate · 1-9/0 cameras · C archival cams · P for people
+              Drag to orbit · Space to detonate · B fly B-29 · C archival cams · P for people
             </div>
           )}
         </div>
@@ -1015,7 +1000,8 @@ export function App() {
         {/* Row 1: Historical Vantage Point Chips */}
         <div className="pointer-events-auto hud-glass rounded-lg p-1 flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar">
           {VANTAGE_POINTS.map((vp) => {
-            const active = !hud.possessedId && !hud.activeRecCamId && hud.vantageId === vp.id;
+            const active =
+              !hud.possessedId && !hud.flightActive && !hud.activeRecCamId && hud.vantageId === vp.id;
             return (
               <button
                 key={vp.id}
@@ -1134,10 +1120,6 @@ export function App() {
                 step={0.0002}
                 value={sliderVal}
                 aria-label="Simulation time scrubber (logarithmic)"
-                onMouseDown={() => setIsScrubbing(true)}
-                onMouseUp={() => setIsScrubbing(false)}
-                onTouchStart={() => setIsScrubbing(true)}
-                onTouchEnd={() => setIsScrubbing(false)}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                   handleScrub(parseFloat(e.target.value))
                 }
