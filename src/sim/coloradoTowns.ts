@@ -93,7 +93,7 @@ const CO_TOWN_FRAG = /* glsl */ `
   }
 `;
 
-type CoBreakMode = 'lift' | 'topple' | 'skid' | 'vanish' | 'car_react';
+type CoBreakMode = 'lift' | 'topple' | 'skid' | 'vanish' | 'car_react' | 'wall_collapse';
 
 interface CoPiece {
   obj: THREE.Object3D;
@@ -251,38 +251,60 @@ export function createColoradoTownsSystem(
       h: number,
       palette: number[],
       frontSign: 1 | -1,
-      porch: boolean
+      porch: boolean,
+      wallCollapsePsi = 4.6
     ) => {
       const t = 0.58;
+      // Permanent foundation slab & jagged low masonry sill remain after blast collapse
       staticVB.addCentered(cx, -0.35, cz, w + 0.8, 0.55, d + 0.8, 0x767067, 0.04);
-      staticVB.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5, w, h, t, 0.78, palette);
-      staticVB.addVoxelWall(cx - w * 0.5, 0.18, cz + d * 0.5 - t, w, h, t, 0.78, palette);
-      staticVB.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5 + t, t, h, d - t * 2, 0.78, palette);
-      staticVB.addVoxelWall(cx + w * 0.5 - t, 0.18, cz - d * 0.5 + t, t, h, d - t * 2, 0.78, palette);
+      staticVB.addCentered(cx, 0.12, cz, w - 0.8, 0.20, d - 0.8, 0x564b3e, 0.05);
+      const stubH = 0.72;
+      staticVB.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5, w, stubH, t, 0.78, palette);
+      staticVB.addVoxelWall(cx - w * 0.5, 0.18, cz + d * 0.5 - t, w, stubH, t, 0.78, palette);
+      staticVB.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5 + t, t, stubH, d - t * 2, 0.78, palette);
+      staticVB.addVoxelWall(cx + w * 0.5 - t, 0.18, cz - d * 0.5 + t, t, stubH, d - t * 2, 0.78, palette);
+      staticVB.addCentered(cx - w * 0.16, 0.24, cz + d * 0.10, w * 0.24, 0.34, d * 0.20, palette[0], 0.07);
 
-      const fz = cz + frontSign * (d * 0.5 + 0.05);
-      staticVB.addCentered(cx, 0.18, fz, 1.35, Math.min(2.6, h * 0.65), 0.28, 0x34281f, 0.03);
+      // Breakable upper wall enclosure pivoted at sill height
+      const wallVB = new VoxelBuilder(seed++);
+      const uh = Math.max(1.2, h - stubH);
+      wallVB.addVoxelWall(-w * 0.5, 0, -d * 0.5, w, uh, t, 0.78, palette);
+      wallVB.addVoxelWall(-w * 0.5, 0, d * 0.5 - t, w, uh, t, 0.78, palette);
+      wallVB.addVoxelWall(-w * 0.5, 0, -d * 0.5 + t, t, uh, d - t * 2, 0.78, palette);
+      wallVB.addVoxelWall(w * 0.5 - t, 0, -d * 0.5 + t, t, uh, d - t * 2, 0.78, palette);
+
+      const fz = frontSign * (d * 0.5 + 0.05);
+      wallVB.addCentered(0, 0, fz, 1.35, Math.min(2.1, uh * 0.65), 0.28, 0x34281f, 0.03);
 
       // Dark recessed frames + breakable glass panes merged per town
       const wins = Math.max(2, Math.floor(w / 3.8));
       for (let i = 0; i < wins; i++) {
         const off = (i - (wins - 1) * 0.5) * 3.2;
         if (Math.abs(off) < 1.3) continue;
-        staticVB.addCentered(cx + off, 0.18 + h * 0.45, fz, 1.3, 1.25, 0.18, 0x131920, 0.02);
-        glassVB.addCentered(cx + off, 0.18 + h * 0.45, fz + frontSign * 0.08, 1.18, 1.12, 0.12, 0xa2c1d1, 0.02);
+        wallVB.addCentered(off, h * 0.45 - stubH, fz, 1.3, 1.25, 0.18, 0x131920, 0.02);
+        glassVB.addCentered(cx + off, 0.18 + h * 0.45, cz + fz + frontSign * 0.08, 1.18, 1.12, 0.12, 0xa2c1d1, 0.02);
         if (h > 6.5) {
-          staticVB.addCentered(cx + off, 0.18 + h * 0.78, fz, 1.25, 1.15, 0.18, 0x131920, 0.02);
-          glassVB.addCentered(cx + off, 0.18 + h * 0.78, fz + frontSign * 0.08, 1.12, 1.04, 0.12, 0xa2c1d1, 0.02);
+          wallVB.addCentered(off, h * 0.78 - stubH, fz, 1.25, 1.15, 0.18, 0x131920, 0.02);
+          glassVB.addCentered(cx + off, 0.18 + h * 0.78, cz + fz + frontSign * 0.08, 1.12, 1.04, 0.12, 0xa2c1d1, 0.02);
         }
       }
+      const wallMesh = new THREE.Mesh(wallVB.build(), townMat);
+      wallMesh.position.set(cx, 0.18 + stubH, cz);
+      root.add(wallMesh);
+      pushPiece(wallMesh, 0.62 + rand() * 0.28, 'wall_collapse', h * 0.44, 0, 0, wallCollapsePsi);
 
       if (porch) {
         const pz = cz + frontSign * (d * 0.5 + 1.45);
         staticVB.addCentered(cx, 0, pz, w - 0.8, 0.3, 2.8, 0x6a5743, 0.04);
-        staticVB.addCentered(cx, h - 0.45, pz, w - 0.4, 0.26, 3.0, slateRoof[0], 0.04);
+        const porchVB = new VoxelBuilder(seed++);
+        porchVB.addCentered(0, h - 0.63, 0, w - 0.4, 0.26, 3.0, slateRoof[0], 0.04);
         for (const px of [-w * 0.38, 0, w * 0.38]) {
-          staticVB.addCentered(cx + px, 0.3, cz + frontSign * (d * 0.5 + 2.65), 0.26, h - 0.78, 0.26, 0x574534, 0.03);
+          porchVB.addCentered(px, 0.12, frontSign * 1.2, 0.26, h - 0.78, 0.26, 0x574534, 0.03);
         }
+        const porchMesh = new THREE.Mesh(porchVB.build(), townMat);
+        porchMesh.position.set(cx, 0.18, pz);
+        root.add(porchMesh);
+        pushPiece(porchMesh, 0.22 + rand() * 0.15, 'topple', h * 0.45, 0, 0, Math.min(2.2, wallCollapsePsi * 0.55));
       }
     };
 
@@ -416,19 +438,19 @@ export function createColoradoTownsSystem(
     root.add(bell);
     pushPiece(bell, 0.78, 'topple', 3.0, 0, 0, 1.75);
 
-    // 6. Mountain Victorian Bungalows (3 pitched-roof residences)
+    // 6. Mountain Victorian Bungalows (3 pitched-roof timber residences, collapse at 3.2 psi)
     for (const [hx, hz, hw] of [
       [-14, -19, 11.5],
       [8, -19.5, 11],
       [30, -19.5, 12],
     ] as Array<[number, number, number]>) {
-      addShell(hx, hz, hw, 8.5, 4.5, timber, 1, true);
+      addShell(hx, hz, hw, 8.5, 4.5, timber, 1, true, 3.2);
       addRoof(hx, hz, hw, 8.5, 4.85, 5, rustRoof, 0.25, 1.05);
       addChimney(hx + hw * 0.26, hz - 1.8, 1.0, 3.0, 4.7, 0.54, 0.85);
     }
 
     // 7. Mining Tipple Headframe & Grain/Ore Silos (iconic Colorado edge structure!)
-    addShell(56, -24, 12, 9.5, 6.4, [0x786c5e, 0x6b6052], 1, false);
+    addShell(56, -24, 12, 9.5, 6.4, [0x786c5e, 0x6b6052], 1, false, 4.8);
     addRoof(56, -24, 12, 9.5, 6.75, 4, slateRoof, 0.32, 1.35);
     const tippleVB = new VoxelBuilder(seed++);
     for (const [lx, lz] of [[-2.4, -2.4], [2.4, -2.4], [-2.4, 2.4], [2.4, 2.4]] as Array<[number, number]>) {
@@ -441,31 +463,80 @@ export function createColoradoTownsSystem(
     root.add(tipple);
     pushPiece(tipple, 1.25, 'topple', 7.5, 0, 0, 1.95);
 
-    // 8. Second Residential Block + Timber Sheds (north & south backstreets)
-    for (const [hx, hz, hw] of [
-      [-40, 39, 11],
-      [-10, 40, 12],
-      [22, 40, 11.5],
-      [-32, -41, 11.5],
-      [4, -41, 11],
-    ] as Array<[number, number, number]>) {
-      addShell(hx, hz, hw, 8.2, 4.3, hz > 0 ? sandstone : timber, hz > 0 ? -1 : 1, true);
-      addRoof(hx, hz, hw, 8.2, 4.65, 5, slateRoof, 0.24, 1.05);
+    // 8. Second & Third Residential Blocks + Brick Bank + Livery Barn + West Block
+    for (const [hx, hz, hw, hd, pal, psi] of [
+      [-40, 39, 11, 8.2, sandstone, 4.2],
+      [-10, 40, 12, 8.2, sandstone, 4.4],
+      [22, 40, 11.5, 8.2, sandstone, 4.2],
+      [-32, -41, 11.5, 8.2, timber, 3.1],
+      [4, -41, 11, 8.2, timber, 3.1],
+      [-68, 18, 12, 9, timber, 3.2],
+      [-68, -20, 12, 9, timber, 3.2],
+      [66, 36, 11.5, 8.5, timber, 3.3],
+      [68, -8, 10.5, 8.2, timber, 3.1],
+      [-16, -42, 10.5, 8, timber, 3.0],
+    ] as Array<[number, number, number, number, number[], number]>) {
+      addShell(hx, hz, hw, hd, 4.3, pal, hz > 0 ? -1 : 1, true, psi);
+      addRoof(hx, hz, hw, hd, 4.65, 5, slateRoof, 0.24, 1.05);
       addChimney(hx - hw * 0.25, hz + (hz > 0 ? 1.8 : -1.8), 0.95, 2.8, 4.5, 0.52, 0.85);
     }
 
+    // 9. Brick Bank & Post Office (NE avenue)
+    addShell(52, 40, 13, 9, 5.8, coBrick, -1, true, 5.2);
+    addRoof(52, 40, 13, 9, 6.15, 4, slateRoof, 0.30, 1.25);
+
+    // 10. Livery Barn & Feed Mill (SE avenue)
+    addShell(32, -41, 14, 9, 5.6, [0x7e3c30, 0x6f3429], 1, false, 3.0);
+    addRoof(32, -41, 14, 9, 5.95, 5, rustRoof, 0.26, 1.05);
+
+    // 11. Municipal Elevated Water Tower (collapses above 2.3 psi)
+    const wtLegsVB = new VoxelBuilder(seed++);
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as Array<[number, number]>) {
+      wtLegsVB.addVoxelLine(sx * 2.4, 0, sz * 2.4, sx * 1.7, 8.6, sz * 1.7, 0.34, 0x5c4734, 0.78);
+    }
+    const wtLegs = new THREE.Mesh(wtLegsVB.build(), townMat);
+    wtLegs.position.set(-68, 0, -34);
+    root.add(wtLegs);
+    pushPiece(wtLegs, 1.15, 'topple', 4.5, 0, 0, 2.4);
+
+    const wtTankVB = new VoxelBuilder(seed++);
+    wtTankVB.addCylinder(0, 0, 0, 2.8, 4.2, 0.55, [0x8b765b, 0x7a664d, 0x978266], false);
+    for (let s = 0; s < 5; s++) {
+      wtTankVB.addCylinder(0, 4.2 + s * 0.48, 0, 3.0 * (1 - s * 0.18), 0.48, 0.5, [0x4a525a], false);
+    }
+    const wtTank = new THREE.Mesh(wtTankVB.build(), townMat);
+    wtTank.position.set(-68, 8.7, -34);
+    root.add(wtTank);
+    pushPiece(wtTank, 1.35, 'lift', 11.0, 2.4, 1.3, 2.2);
+
+    // 12. Colorado Town Rail Depot & Freight Siding (south edge)
+    addShell(-34, -55, 15, 7.5, 4.2, [0x7c6a52, 0x6e5c46], 1, true, 3.4);
+    addRoof(-34, -55, 15, 7.5, 4.55, 5, slateRoof, 0.25, 1.05);
+    staticVB.addCentered(-10, 0, -63.5, 180, 0.26, 1.4, 0x5c4734, 0.03);
+    staticVB.addCentered(-10, -0.16, -63.5, 180, 0.20, 4.4, 0x6b5c49, 0.04);
+    for (const bx of [-22, -4] as number[]) {
+      const boxVB = new VoxelBuilder(seed++);
+      boxVB.addCentered(0, 0.62, 0, 12.5, 0.48, 3.2, 0x3b4046, 0.04);
+      boxVB.addVoxelWall(-6.2, 1.1, -1.6, 12.4, 3.3, 3.2, 0.72, [0x6b4436, 0x5c3a2e]);
+      boxVB.addCentered(0, 4.45, 0, 12.8, 0.34, 3.6, 0x4c5157, 0.04);
+      const boxMesh = new THREE.Mesh(boxVB.build(), townMat);
+      boxMesh.position.set(bx, 0, -63.5);
+      root.add(boxMesh);
+      pushPiece(boxMesh, 0.24, 'skid', 8 + rand() * 5, 0.8, (rand() - 0.5) * 0.6, 1.65);
+    }
+
     // Main streetlamps
-    for (let lx = -52; lx <= 56; lx += 27) {
+    for (let lx = -64; lx <= 66; lx += 26) {
       for (const lz of [-8.2, 8.2]) {
         staticVB.addCentered(lx, 0, lz, 0.30, 5.4, 0.30, 0x3b4046, 0.03);
-        const head = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.48, 0.58), lampMat);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.50, 0.62), lampMat);
         head.position.set(lx, 5.7, lz);
         root.add(head);
         lampHeads.push(head);
       }
     }
 
-    // Parked Colorado Town Vehicles (rock on suspension at ~0.40 psi, skid above 1.1 psi!)
+    // Parked Colorado Town Vehicles (rock on suspension at ~0.38 psi, skid above 1.05 psi!)
     const addParkedCar = (cx: number, cz: number, bodyCol: number, yaw: number, tFail: number) => {
       const vb = new VoxelBuilder(seed++);
       for (const tx of [-0.98, 0.98]) {
@@ -486,28 +557,40 @@ export function createColoradoTownsSystem(
     addParkedCar(4, -7.6, 0x6b2f2c, -1.55, 0.14);
     addParkedCar(38, 7.6, 0x434f44, 1.58, 0.12);
     addParkedCar(52, 7.8, 0x5c4a38, 0.15, 0.15);
+    addParkedCar(-48, -7.6, 0x3b444e, -1.54, 0.13);
+    addParkedCar(20, 31.2, 0x4d5b49, 1.56, 0.15);
 
-    // Town pines & aspens (rocky mountain flavor)
-    for (const [tx, tz, sc] of [
-      [-60, 26, 1.2],
-      [-58, -28, 1.1],
-      [42, 34, 1.15],
-      [42, -34, 1.2],
-      [6, 32, 1.05],
-      [-24, -32, 1.1],
-    ] as Array<[number, number, number]>) {
-      staticVB.addCentered(tx, 0, tz, 0.68 * sc, 5.8 * sc, 0.68 * sc, 0x4b3828, 0.05);
-      for (let tier = 0; tier < 4; tier++) {
-        staticVB.addCylinder(
-          tx,
-          (2.8 + tier * 1.9) * sc,
-          tz,
-          (2.9 - tier * 0.52) * sc,
-          1.45 * sc,
-          0.65,
-          [0x263f27, 0x2e4a2e, 0x203520],
-          false
-        );
+    // Diverse town pines, spruces & golden Rocky Mountain aspens
+    for (const [tx, tz, sc, isAspen] of [
+      [-60, 26, 1.2, false],
+      [-58, -28, 1.1, true],
+      [42, 34, 1.15, false],
+      [42, -34, 1.2, true],
+      [6, 32, 1.05, false],
+      [-24, -32, 1.1, true],
+      [-78, 8, 1.25, false],
+      [76, 18, 1.15, true],
+      [14, -32, 1.05, false],
+      [-52, 48, 1.2, true],
+    ] as Array<[number, number, number, boolean]>) {
+      if (isAspen) {
+        staticVB.addCentered(tx, 0, tz, 0.48 * sc, 5.4 * sc, 0.48 * sc, 0xb8b1a4, 0.05);
+        staticVB.addSphere(tx, 6.6 * sc, tz, 2.9 * sc, 0.85, [0x92a142, 0x7a8f3b, 0xa8ad46, 0x6c8238], 0.06);
+        staticVB.addSphere(tx + 1.3 * sc, 5.6 * sc, tz - 0.9 * sc, 2.0 * sc, 0.8, [0x92a142, 0xa8ad46], 0.06);
+      } else {
+        staticVB.addCentered(tx, 0, tz, 0.68 * sc, 5.8 * sc, 0.68 * sc, 0x4b3828, 0.05);
+        for (let tier = 0; tier < 4; tier++) {
+          staticVB.addCylinder(
+            tx,
+            (2.8 + tier * 1.9) * sc,
+            tz,
+            (2.9 - tier * 0.52) * sc,
+            1.45 * sc,
+            0.65,
+            [0x263f27, 0x2e4a2e, 0x203520],
+            false
+          );
+        }
       }
     }
 
@@ -543,8 +626,9 @@ export function createColoradoTownsSystem(
         });
       }
     };
-    addDebris(75, 3.2, 0.02, 0.28, 95); // Light glass/shingle puff
-    addDebris(110, 5.2, 0.30, 1.05, 105); // Roof/chimney/timber debris
+    addDebris(95, 3.2, 0.02, 0.28, 120); // Light glass/shingle puff
+    addDebris(145, 5.2, 0.30, 1.05, 130); // Roof/chimney/timber debris
+    addDebris(120, 3.0, 0.68, 3.1, 130); // Structural brick & framing collapse rubble
 
     towns.push({
       id: site.id,
@@ -623,6 +707,7 @@ export function createColoradoTownsSystem(
           p.obj.visible = true;
           p.obj.position.copy(p.base);
           p.obj.quaternion.copy(p.baseQuat);
+          p.obj.scale.set(1, 1, 1);
           continue;
         }
         if (p.mode === 'vanish') {
@@ -632,7 +717,19 @@ export function createColoradoTownsSystem(
         p.obj.visible = true;
         const blastBoost = clamp(Math.sqrt(tw.peakPsi / 1.4), 0.72, 2.6);
 
-        if (p.mode === 'car_react') {
+        if (p.mode === 'wall_collapse') {
+          const f = smoothstep(0, 1.15, dt);
+          const bounce = Math.exp(-dt * 4.2) * Math.sin(dt * 12.0) * 0.055 * smoothstep(0.55, 0.95, dt);
+          const ang = f * Math.PI * 0.44 - bounce;
+          p.obj.quaternion.setFromAxisAngle(p.axis, ang).multiply(p.baseQuat);
+          p.obj.position.set(
+            p.base.x + p.outX * Math.sin(ang) * p.dist * 0.9,
+            p.base.y - f * 0.35,
+            p.base.z + p.outZ * Math.sin(ang) * p.dist * 0.9
+          );
+          p.obj.scale.set(1 + f * 0.08, Math.max(0.24, 1 - f * 0.68), 1 + f * 0.08);
+        } else if (p.mode === 'car_react') {
+          p.obj.scale.set(1, 1, 1);
           if (tw.peakPsi < 1.05) {
             // Barely damaged (e.g. 50 Mt at 86 km Trinidad ~0.53 psi): car rocks visibly on suspension!
             const rock = Math.exp(-dt * 1.8) * Math.sin(dt * 8.5) * 0.14;
@@ -649,6 +746,7 @@ export function createColoradoTownsSystem(
             p.obj.quaternion.setFromAxisAngle(p.axis, p.spin * drag * 2.0).multiply(p.baseQuat);
           }
         } else if (p.mode === 'lift') {
+          p.obj.scale.set(1, 1, 1);
           const f = smoothstep(0, 1.6, dt);
           const arc = Math.sin(Math.min(f * 1.25, 1) * Math.PI) * p.lift * blastBoost - f * f * 2.6;
           p.obj.position.set(
@@ -657,7 +755,18 @@ export function createColoradoTownsSystem(
             p.base.z + p.outZ * f * p.dist * blastBoost
           );
           p.obj.quaternion.setFromAxisAngle(p.axis, p.spin * f * 1.8).multiply(p.baseQuat);
+        } else if (p.mode === 'skid') {
+          p.obj.scale.set(1, 1, 1);
+          const drag = (1 - Math.exp(-dt * 0.85)) / 0.85;
+          const hop = Math.sin(Math.min(dt * 1.6, Math.PI)) * p.lift * Math.exp(-dt * 1.2);
+          p.obj.position.set(
+            p.base.x + p.outX * drag * p.dist * blastBoost,
+            p.base.y + hop,
+            p.base.z + p.outZ * drag * p.dist * blastBoost
+          );
+          p.obj.quaternion.setFromAxisAngle(p.axis, p.spin * drag * 1.6).multiply(p.baseQuat);
         } else {
+          p.obj.scale.set(1, 1, 1);
           // topple
           const f = smoothstep(0, 1.05, dt);
           const bounce = Math.exp(-dt * 3.5) * Math.sin(dt * 10.5) * 0.07 * smoothstep(0.55, 0.95, dt);

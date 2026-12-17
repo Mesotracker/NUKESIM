@@ -26,7 +26,12 @@ type AreaId =
   | 'weststop'
   | 'northsiding'
   | 'w10000'
-  | 'n10000';
+  | 'n10000'
+  | 'highway4k'
+  | 'co_starkville'
+  | 'co_salida'
+  | 'co_silverton'
+  | 'co_trinidad';
 type HatType = 'fedora' | 'wide' | 'cap' | 'helmet' | 'none';
 type Waypoint = [number, number];
 
@@ -89,6 +94,12 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'cottage-resident-s', name: 'South cottage neighbor', site: 'Engle Junction', area: 'town', coat: 0x7d7160, hat: 'none', path: [[18, -35.5], [34, -35.5]], speed: 0.86, phase: 0.53 },
   { id: 'blacksmith', name: 'Town blacksmith', site: 'Engle Junction', area: 'town', coat: 0x46484b, hat: 'cap', path: [[4, -35.5], [16, -35.5]], speed: 0.90, phase: 0.29 },
   { id: 'rail-brakeman', name: 'Railroad brakeman', site: 'Engle Junction', area: 'town', coat: 0x525d69, hat: 'cap', path: [[-30, -54], [24, -54]], speed: 1.12, phase: 0.84 },
+  { id: 'sheriff-deputy', name: 'Sheriff deputy', site: 'Engle Junction', area: 'town', coat: 0x5b5142, hat: 'wide', path: [[-32, 31.5], [-16, 31.5]], speed: 0.96, phase: 0.14 },
+  { id: 'pharmacist', name: 'Town pharmacist', site: 'Engle Junction', area: 'town', coat: 0x8f8a7d, hat: 'fedora', path: [[6, 30.8], [20, 30.8]], speed: 0.86, phase: 0.62 },
+  { id: 'stable-hand', name: 'Livery stable hand', site: 'Engle Junction', area: 'town', coat: 0x765c42, hat: 'wide', path: [[62, 18], [62, 36]], speed: 0.93, phase: 0.35 },
+  { id: 'east-shopper', name: 'East Avenue resident', site: 'Engle Junction', area: 'town', coat: 0x6f595f, hat: 'none', path: [[44, 6.2], [72, 6.2]], speed: 0.91, phase: 0.77 },
+  { id: 'freight-clerk', name: 'Freight shed clerk', site: 'Engle Junction', area: 'town', coat: 0x576158, hat: 'cap', path: [[18, -32.5], [38, -32.5]], speed: 0.98, phase: 0.44 },
+  { id: 'west-neighbor', name: 'West Avenue neighbor', site: 'Engle Junction', area: 'town', coat: 0x7c6a58, hat: 'fedora', path: [[-66, -4.5], [-66, 12.0]], speed: 0.87, phase: 0.21 },
 
   { id: 'ranch-caretaker', name: 'Ranch caretaker', site: 'McDonald Ranch', area: 'ranch', coat: 0x7f684c, hat: 'wide', path: [[-8, 11], [-2, 11]], speed: 0.79, phase: 0.28 },
   { id: 'ranch-scientist', name: 'Ranch scientist', site: 'McDonald Ranch', area: 'ranch', coat: 0x6d6b5f, hat: 'fedora', path: [[-4, 15], [7, 15]], speed: 0.96, phase: 0.55 },
@@ -144,6 +155,54 @@ const DEFINITIONS: PersonDefinition[] = [
 
   { id: 'n10-observer', name: 'N-10000 observer', site: 'North-10000 Shelter', area: 'n10000', coat: 0x5d6256, hat: 'fedora', path: [[-8, -10.5], [8, -10.5]], speed: 0.89, phase: 0.44 },
   { id: 'n10-corporal', name: 'N-10000 corporal', site: 'North-10000 Shelter', area: 'n10000', coat: 0x4b5842, hat: 'helmet', path: [[10, -4], [10, 12]], speed: 0.93, phase: 0.72 },
+
+  // Highway 4 km (US-85 corridor & telegraph line)
+  { id: 'hwy-lineman', name: 'Telegraph lineman', site: 'Highway 4 km', area: 'highway4k', coat: 0x6c5742, hat: 'cap', path: [[14, -42], [14, 38]], speed: 0.94, phase: 0.22 },
+  { id: 'hwy-patrolman', name: 'State patrolman', site: 'Highway 4 km', area: 'highway4k', coat: 0x434d5b, hat: 'wide', path: [[-10, -34], [-10, 28]], speed: 0.89, phase: 0.58 },
+  { id: 'hwy-motorist', name: 'Highway motorist', site: 'Highway 4 km', area: 'highway4k', coat: 0x7c6753, hat: 'fedora', path: [[-12, -16], [10, -16]], speed: 0.84, phase: 0.37 },
+  { id: 'hwy-surveyor', name: 'Roadway surveyor', site: 'Highway 4 km', area: 'highway4k', coat: 0x867c63, hat: 'cap', path: [[18, 12], [32, 12]], speed: 0.92, phase: 0.79 },
+
+  // Starkville, CO (14 km)
+  { id: 'st-merchant', name: 'Mercantile grocer', site: 'Starkville CO', area: 'co_starkville', coat: 0x785e46, hat: 'fedora', path: [[-54, 9.5], [-26, 9.5]], speed: 0.92, phase: 0.14 },
+  { id: 'st-hotelier', name: 'Hotel concierge', site: 'Starkville CO', area: 'co_starkville', coat: 0x444e59, hat: 'fedora', path: [[-20, 9.5], [4, 9.5]], speed: 0.95, phase: 0.61 },
+  { id: 'st-clerk', name: 'Courthouse clerk', site: 'Starkville CO', area: 'co_starkville', coat: 0x5d584d, hat: 'none', path: [[12, 9.8], [38, 9.8]], speed: 1.02, phase: 0.33 },
+  { id: 'st-attendant', name: 'Station attendant', site: 'Starkville CO', area: 'co_starkville', coat: 0x4d5c49, hat: 'cap', path: [[44, 6.5], [68, 6.5]], speed: 0.97, phase: 0.78 },
+  { id: 'st-teacher', name: 'Schoolteacher', site: 'Starkville CO', area: 'co_starkville', coat: 0x7d6558, hat: 'wide', path: [[-52, -9.8], [-24, -9.8]], speed: 0.88, phase: 0.25 },
+  { id: 'st-miner', name: 'Coal miner', site: 'Starkville CO', area: 'co_starkville', coat: 0x4c4844, hat: 'cap', path: [[40, -11.5], [68, -11.5]], speed: 1.06, phase: 0.49 },
+  { id: 'st-walker', name: 'Main St pedestrian', site: 'Starkville CO', area: 'co_starkville', coat: 0x6f5a4a, hat: 'fedora', path: [[-38, 2.5], [52, 2.5]], speed: 1.24, phase: 0.17 },
+  { id: 'st-neighbor-n', name: 'North block resident', site: 'Starkville CO', area: 'co_starkville', coat: 0x616c5c, hat: 'none', path: [[-48, 30.0], [28, 30.0]], speed: 0.90, phase: 0.72 },
+  { id: 'st-depot', name: 'Rail depot agent', site: 'Starkville CO', area: 'co_starkville', coat: 0x555b66, hat: 'cap', path: [[-44, -31.5], [22, -31.5]], speed: 1.08, phase: 0.42 },
+
+  // Salida, CO (28 km)
+  { id: 'sa-merchant', name: 'Hardware owner', site: 'Salida CO', area: 'co_salida', coat: 0x765c45, hat: 'wide', path: [[-54, 9.5], [-26, 9.5]], speed: 0.91, phase: 0.29 },
+  { id: 'sa-assayer', name: 'Assay office clerk', site: 'Salida CO', area: 'co_salida', coat: 0x49525d, hat: 'fedora', path: [[-20, 9.5], [4, 9.5]], speed: 0.96, phase: 0.54 },
+  { id: 'sa-mayor', name: 'Town councilman', site: 'Salida CO', area: 'co_salida', coat: 0x3f4650, hat: 'fedora', path: [[12, 9.8], [38, 9.8]], speed: 0.87, phase: 0.12 },
+  { id: 'sa-diner', name: 'Diner waitress', site: 'Salida CO', area: 'co_salida', coat: 0x8f8270, hat: 'none', path: [[44, 6.5], [68, 6.5]], speed: 1.04, phase: 0.67 },
+  { id: 'sa-principal', name: 'School principal', site: 'Salida CO', area: 'co_salida', coat: 0x67564a, hat: 'fedora', path: [[-52, -9.8], [-24, -9.8]], speed: 0.86, phase: 0.41 },
+  { id: 'sa-foreman', name: 'Mill foreman', site: 'Salida CO', area: 'co_salida', coat: 0x7a563c, hat: 'cap', path: [[40, -11.5], [68, -11.5]], speed: 1.01, phase: 0.83 },
+  { id: 'sa-courier', name: 'Salida postman', site: 'Salida CO', area: 'co_salida', coat: 0x4d5b6c, hat: 'cap', path: [[-38, -2.5], [52, -2.5]], speed: 1.28, phase: 0.19 },
+  { id: 'sa-resident-n', name: 'Hillside resident', site: 'Salida CO', area: 'co_salida', coat: 0x6e6454, hat: 'wide', path: [[-48, 30.0], [28, 30.0]], speed: 0.92, phase: 0.63 },
+  { id: 'sa-yardman', name: 'Freight yardman', site: 'Salida CO', area: 'co_salida', coat: 0x57614c, hat: 'cap', path: [[-44, -31.5], [22, -31.5]], speed: 0.99, phase: 0.36 },
+
+  // Silverton, CO (54 km)
+  { id: 'si-grocer', name: 'Alpine grocer', site: 'Silverton CO', area: 'co_silverton', coat: 0x7c6047, hat: 'wide', path: [[-54, 9.5], [-26, 9.5]], speed: 0.90, phase: 0.21 },
+  { id: 'si-clerk', name: 'Hotel clerk', site: 'Silverton CO', area: 'co_silverton', coat: 0x4a5460, hat: 'fedora', path: [[-20, 9.5], [4, 9.5]], speed: 0.94, phase: 0.74 },
+  { id: 'si-judge', name: 'County magistrate', site: 'Silverton CO', area: 'co_silverton', coat: 0x42474e, hat: 'fedora', path: [[12, 9.8], [38, 9.8]], speed: 0.85, phase: 0.48 },
+  { id: 'si-mechanic', name: 'Garage mechanic', site: 'Silverton CO', area: 'co_silverton', coat: 0x4e5c4a, hat: 'cap', path: [[44, 6.5], [68, 6.5]], speed: 0.98, phase: 0.15 },
+  { id: 'si-teacher', name: 'Highland teacher', site: 'Silverton CO', area: 'co_silverton', coat: 0x745f55, hat: 'none', path: [[-52, -9.8], [-24, -9.8]], speed: 0.89, phase: 0.59 },
+  { id: 'si-ore', name: 'Ore hauler', site: 'Silverton CO', area: 'co_silverton', coat: 0x6c533c, hat: 'cap', path: [[40, -11.5], [68, -11.5]], speed: 1.03, phase: 0.32 },
+  { id: 'si-walker', name: 'Silverton pedestrian', site: 'Silverton CO', area: 'co_silverton', coat: 0x636b59, hat: 'wide', path: [[-38, 2.5], [52, 2.5]], speed: 1.18, phase: 0.87 },
+  { id: 'si-neighbor', name: 'Southside neighbor', site: 'Silverton CO', area: 'co_silverton', coat: 0x7b6d5b, hat: 'fedora', path: [[-44, -31.5], [22, -31.5]], speed: 0.93, phase: 0.44 },
+
+  // Trinidad, CO (86 km)
+  { id: 'tr-merchant', name: 'Trinidad merchant', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x755b44, hat: 'fedora', path: [[-54, 9.5], [-26, 9.5]], speed: 0.91, phase: 0.31 },
+  { id: 'tr-banker', name: 'Bank manager', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x434c58, hat: 'fedora', path: [[-20, 9.5], [4, 9.5]], speed: 0.94, phase: 0.66 },
+  { id: 'tr-sheriff', name: 'Town marshal', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x5c5040, hat: 'wide', path: [[12, 9.8], [38, 9.8]], speed: 0.97, phase: 0.18 },
+  { id: 'tr-attendant', name: 'Pump attendant', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x4f5f4c, hat: 'cap', path: [[44, 6.5], [68, 6.5]], speed: 1.00, phase: 0.52 },
+  { id: 'tr-teacher', name: 'Grade schoolteacher', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x7a6458, hat: 'wide', path: [[-52, -9.8], [-24, -9.8]], speed: 0.88, phase: 0.79 },
+  { id: 'tr-tipple', name: 'Tipple operator', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x554f48, hat: 'cap', path: [[40, -11.5], [68, -11.5]], speed: 1.02, phase: 0.24 },
+  { id: 'tr-commuter', name: 'Early commuter', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x67655a, hat: 'fedora', path: [[-38, -2.5], [52, -2.5]], speed: 1.22, phase: 0.45 },
+  { id: 'tr-resident', name: 'Trinidad resident', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x796b59, hat: 'none', path: [[-48, 30.0], [28, 30.0]], speed: 0.92, phase: 0.88 },
 ];
 
 export const PEOPLE_CATALOG = DEFINITIONS.map(({ id, name, site }) => ({ id, name, site }));
@@ -161,6 +220,11 @@ const AREA_CENTERS: Record<AreaId, { x: number; z: number; yaw: number; radius: 
   northsiding: { x: SITES.northsiding.x, z: SITES.northsiding.z, yaw: 0, radius: 56, pad: 0.14 },
   w10000: { x: SITES.w10000.x, z: SITES.w10000.z, yaw: 0, radius: 60, pad: 0.14 },
   n10000: { x: SITES.n10000.x, z: SITES.n10000.z, yaw: 0, radius: 60, pad: 0.14 },
+  highway4k: { x: SITES.highway4k.x, z: SITES.highway4k.z, yaw: 0, radius: 96, pad: 0.12 },
+  co_starkville: { x: SITES.co_starkville.x, z: SITES.co_starkville.z, yaw: 0, radius: 138, pad: 0.16 },
+  co_salida: { x: SITES.co_salida.x, z: SITES.co_salida.z, yaw: 0, radius: 138, pad: 0.16 },
+  co_silverton: { x: SITES.co_silverton.x, z: SITES.co_silverton.z, yaw: 0, radius: 138, pad: 0.16 },
+  co_trinidad: { x: SITES.co_trinidad.x, z: SITES.co_trinidad.z, yaw: 0, radius: 138, pad: 0.16 },
 };
 
 // Approximate collision footprints of Engle Junction buildings. The character can
@@ -172,10 +236,18 @@ const TOWN_BUILDINGS: Array<[number, number, number, number]> = [
   [32, -22, 13, 18], [58, -22, 11, 9],
   [-70, 16, 10, 8], [-70, -16, 10, 8], [72, 14, 9.5, 7.5], [74, -14, 9.5, 7.5],
   [-8, -32, 9, 7], [-6, -46, 16, 8],
-  // Expanded north/south avenues
+  // Expanded north/south avenues + new blocks
   [-20, 38, 16, 10], [22, 38, 14, 9.5], [68, 34, 14, 10],
   [52, -38, 10, 8], [-50, -38, 11, 8],
   [-46, 38, 10, 7.5], [2, 38, 10, 7.5], [26, -42, 10.5, 8], [-74, 34, 10, 8],
+  [44, 38, 13, 9], [16, -22, 10, 8], [-74, -36, 11, 8.5],
+];
+
+const CO_BUILDINGS: Array<[number, number, number, number]> = [
+  [-42, 18, 18, 11], [-12, 19, 17, 11.5], [22, 20, 18, 12], [56, 16, 10.5, 8.5],
+  [-40, -20, 16, 10], [-14, -19, 11.5, 8.5], [8, -19.5, 11, 8.5], [30, -19.5, 12, 8.5], [56, -24, 12, 9.5],
+  [-40, 39, 11, 8.2], [-10, 40, 12, 8.2], [22, 40, 11.5, 8.2], [52, 40, 13, 9],
+  [-32, -41, 11.5, 8.2], [4, -41, 11, 8.2], [32, -41, 14, 9], [-68, 18, 12, 9], [-68, -20, 12, 9],
 ];
 
 function toWorld(area: AreaId, p: Waypoint): THREE.Vector2 {
@@ -190,15 +262,30 @@ function canWalk(area: AreaId, x: number, z: number): boolean {
   const dx = x - c.x;
   const dz = z - c.z;
   if (Math.hypot(dx, dz) > c.radius) return false;
-  if (area !== 'town') return true;
 
-  const cs = Math.cos(c.yaw);
-  const sn = Math.sin(c.yaw);
-  const lx = dx * cs - dz * sn;
-  const lz = dx * sn + dz * cs;
-  for (const [bx, bz, w, d] of TOWN_BUILDINGS) {
-    if (Math.abs(lx - bx) < w * 0.5 + 0.65 && Math.abs(lz - bz) < d * 0.5 + 0.65) {
-      return false;
+  if (area === 'town') {
+    const cs = Math.cos(c.yaw);
+    const sn = Math.sin(c.yaw);
+    const lx = dx * cs - dz * sn;
+    const lz = dx * sn + dz * cs;
+    for (const [bx, bz, w, d] of TOWN_BUILDINGS) {
+      if (Math.abs(lx - bx) < w * 0.5 + 0.65 && Math.abs(lz - bz) < d * 0.5 + 0.65) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (
+    area === 'co_starkville' ||
+    area === 'co_salida' ||
+    area === 'co_silverton' ||
+    area === 'co_trinidad'
+  ) {
+    for (const [bx, bz, w, d] of CO_BUILDINGS) {
+      if (Math.abs(dx - bx) < w * 0.5 + 0.65 && Math.abs(dz - bz) < d * 0.5 + 0.65) {
+        return false;
+      }
     }
   }
   return true;
@@ -240,25 +327,28 @@ const PEOPLE_FRAG = /* glsl */ `
     vec3 light = mix(vec3(0.12, 0.09, 0.08), sky, N.y * 0.5 + 0.5) * 1.65;
     light += vec3(0.94, 0.57, 0.36) * max(0.0, dot(N, normalize(vec3(0.92, 0.28, -0.28)))) * mix(0.32, 0.64, uDawnProgress);
 
-    // Low-key lamp bounce makes pedestrians readable in the pre-dawn township.
+    // Low-key lamp bounce makes pedestrians readable in pre-dawn townships & Colorado towns.
     float dTown = length(vWorldPos.xz - vec2(1770.0, -1770.0));
-    light += vec3(0.72, 0.45, 0.26) * (1.0 - smoothstep(50.0, 135.0, dTown)) * 0.33;
+    light += vec3(0.72, 0.45, 0.26) * (1.0 - smoothstep(50.0, 145.0, dTown)) * 0.34;
     float dCamp = length(vWorldPos.xz - vec2(0.0, 9144.0));
     light += vec3(0.72, 0.47, 0.27) * (1.0 - smoothstep(48.0, 130.0, dCamp)) * 0.32;
+    if (abs(vWorldPos.x + 4160.0) < 280.0) {
+      light += vec3(0.68, 0.46, 0.28) * 0.24;
+    }
 
     if (uFlashIntensity > 0.001) {
       vec3 toBlast = uFireballPos - vWorldPos;
       float distanceBlast = length(toBlast);
       vec3 L = toBlast / max(0.001, distanceBlast);
       float ndl = clamp(dot(N, L) * 0.9 + 0.18, 0.0, 1.0);
-      float atten = 1.0 / (1.0 + pow(max(0.0001, distanceBlast) / 4800.0, 1.45));
+      float atten = 1.0 / (1.0 + pow(max(0.0001, distanceBlast) / 14000.0, 1.38));
       light += uFireballColor * uFlashIntensity * ndl * atten * 3.2;
     }
 
     vec3 albedo = mix(vColor, vec3(0.055, 0.048, 0.045), uChar * 0.92);
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     vec3 fog = mix(uFogWest, uFogEast, smoothstep(-0.35, 0.85, viewDir.x));
-    float fogAmount = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 22500.0, 1.48)), 0.0, 0.92);
+    float fogAmount = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48)), 0.0, 0.90);
     gl_FragColor = vec4(mix(albedo * light, fog, fogAmount), 1.0);
   }
 `;

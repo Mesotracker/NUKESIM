@@ -266,6 +266,8 @@ export interface HudSnapshot {
   planeAltitudeM: number;
   planeSpeedMs: number;
   planeHeadingDeg: number;
+  planeThrottlePct: number;
+  planeBankDeg: number;
 
   // Archival low-resolution recording cameras
   activeRecCamId: RecCameraId | null;
@@ -363,14 +365,18 @@ export class TrinityEngine {
   // Flyable B-29 state
   private flightActive = false;
   private flightCamMode: FlightCamMode = 'chase';
-  private planePos = new THREE.Vector3(-4200, 2400, 4200);
+  private planePos = new THREE.Vector3(-9750, 5600, 9750);
   private planeYaw = 0;
-  private planePitch = -0.02;
-  private planeRoll = -0.09;
+  private planePitch = -0.015;
+  private planeRoll = -0.14;
   private planeSpeed = 165;
-  private planeTurnRate = 0;
+  private planeThrottle = 0.65;
+  private planeRollRate = 0;
+  private planePitchRate = 0;
   private planeTurbulenceTimer = -1;
   private planeTurbulenceStrength = 0;
+  private readonly _chaseCamPos = new THREE.Vector3();
+  private readonly _chaseCamTarget = new THREE.Vector3();
 
   // Smooth short-hop camera transition
   private transition: {
@@ -676,8 +682,8 @@ export class TrinityEngine {
         fov: 46,
       },
       aerial: {
-        pos: new THREE.Vector3(-3600, 2300, 4200),
-        target: new THREE.Vector3(180, 220, 0),
+        pos: new THREE.Vector3(-9750, 5600, 9750),
+        target: new THREE.Vector3(0, 450, 0),
         fov: 46,
       },
       co_starkville: {
@@ -754,9 +760,9 @@ export class TrinityEngine {
       if (!this.lookDragging) return;
       const dx = event.clientX - this.lastLookX;
       const dy = event.clientY - this.lastLookY;
-      this.planeYaw -= dx * 0.0038;
-      this.planeTurnRate = clamp(-dx * 0.04, -1.2, 1.2);
-      this.planePitch = clamp(this.planePitch - dy * 0.0032, -1.05, 1.05);
+      // Mouse drag acts as flight yoke: horizontal banks wings, vertical pitches elevator
+      this.planeRoll = clamp(this.planeRoll + dx * 0.0048, -1.18, 1.18);
+      this.planePitch = clamp(this.planePitch - dy * 0.0030, -0.98, 0.98);
       this.lastLookX = event.clientX;
       this.lastLookY = event.clientY;
       return;
@@ -784,7 +790,7 @@ export class TrinityEngine {
   private onCanvasWheel = (event: WheelEvent): void => {
     if (!this.flightActive) return;
     event.preventDefault();
-    this.planeSpeed = clamp(this.planeSpeed - event.deltaY * 0.22, 45, 720);
+    this.planeThrottle = clamp(this.planeThrottle - event.deltaY * 0.00075, 0.1, 1.0);
   };
 
   private onCanvasPointerLeave = (): void => {
@@ -911,10 +917,12 @@ export class TrinityEngine {
     const yieldKt = getYieldConfig(this.activeYieldId).yieldKt;
     getB29OrbitPose(0, this.simTime, yieldKt, this.planePos, this._planeFwd);
     this.planeYaw = Math.atan2(this._planeFwd.x, this._planeFwd.z);
-    this.planePitch = -0.02;
-    this.planeRoll = -0.09;
+    this.planePitch = -0.015;
+    this.planeRoll = -0.14;
     this.planeSpeed = 165;
-    this.planeTurnRate = 0;
+    this.planeThrottle = 0.65;
+    this.planeRollRate = 0;
+    this.planePitchRate = 0;
     this.planeTurbulenceTimer = -1;
     this.planeTurbulenceStrength = 0;
 
@@ -926,9 +934,10 @@ export class TrinityEngine {
     this.controls.enabled = false;
     this._shakeOffset.set(0, 0, 0);
     this.renderer.domElement.style.cursor = 'crosshair';
-    this.camera.fov = 56;
+    this.camera.fov = 52;
     this.camera.updateProjectionMatrix();
-    this.updateFlightCamera();
+    this._chaseCamPos.set(0, 0, 0);
+    this.updateFlightCamera(1.0);
 
     const arrival = getShockArrivalTime(this.getCameraDistFromGZ(), yieldKt);
     this.shockHitFlag = this.simTime >= arrival;
@@ -970,50 +979,74 @@ export class TrinityEngine {
     const pitchInput =
       Number(this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) -
       Number(this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown'));
-    const turnInput =
-      Number(this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) -
-      Number(this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight'));
+    const bankInput =
+      Number(this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) -
+      Number(this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft'));
     const throttleInput =
       Number(this.heldKeys.has('KeyE') || this.heldKeys.has('Equal')) -
       Number(this.heldKeys.has('KeyQ') || this.heldKeys.has('Minus'));
     const boosting = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
 
     if (throttleInput !== 0) {
-      this.planeSpeed = clamp(this.planeSpeed + throttleInput * 190 * rawDt, 45, 720);
+      this.planeThrottle = clamp(this.planeThrottle + throttleInput * 0.48 * rawDt, 0.1, 1.0);
     }
 
-    const effectiveSpeed = boosting ? Math.min(1500, Math.max(this.planeSpeed * 2.8, 520)) : this.planeSpeed;
+    // Engine thrust vs quadratic aerodynamic drag & gravity climb/dive energy exchange
+    const effectiveThrottle = boosting ? 1.75 : this.planeThrottle;
+    const altDensity = Math.exp(-Math.max(0, this.planePos.y) / 16000);
+    const kDrag = 0.00052 * (0.45 + 0.55 * altDensity);
+    const maxThrustAccel = 28.5; // ~165 m/s cruise at 65% throttle, ~235 m/s at 100%, ~410+ m/s WEP
+    const thrustAccel = effectiveThrottle * maxThrustAccel;
+    const dragAccel = kDrag * this.planeSpeed * this.planeSpeed;
+    const gravityAccel = -9.81 * Math.sin(this.planePitch);
+    const netAccel = thrustAccel - dragAccel + gravityAccel;
+    this.planeSpeed = clamp(this.planeSpeed + netAccel * rawDt, 52, 680);
 
-    // Smooth coordinated pitch & yaw turning
-    this.planePitch = clamp(this.planePitch + pitchInput * 0.85 * rawDt, -1.05, 1.05);
-    if (turnInput !== 0) {
-      this.planeYaw += turnInput * 0.92 * rawDt;
-      this.planeTurnRate = lerp(this.planeTurnRate, turnInput * 0.95, 1 - Math.exp(-rawDt * 7));
-    } else if (!this.lookDragging) {
-      this.planeTurnRate *= Math.exp(-rawDt * 5.5);
+    // Aerodynamic control authority scales gently with airspeed
+    const controlAuth = clamp(this.planeSpeed / 145, 0.45, 1.35);
+
+    // Smooth aileron roll inertia + gentle natural dihedral stability when neutral
+    const targetRollRate = bankInput * 1.15 * controlAuth;
+    this.planeRollRate = lerp(this.planeRollRate, targetRollRate, 1 - Math.exp(-rawDt * 6.5));
+    this.planeRoll = clamp(this.planeRoll + this.planeRollRate * rawDt, -1.18, 1.18);
+    if (bankInput === 0 && !this.lookDragging) {
+      // Heavy bomber gently levels wings slowly when controls released
+      this.planeRoll *= Math.exp(-rawDt * 0.24);
     }
 
-    // Shockwave turbulence buffeting when wave strikes aircraft
+    // Smooth elevator pitch + stall nose-drop protection below 74 m/s
+    const stallDrop = this.planeSpeed < 74 ? -((74 - this.planeSpeed) / 22) * 0.35 : 0;
+    const targetPitchRate = pitchInput * 0.68 * controlAuth + stallDrop;
+    this.planePitchRate = lerp(this.planePitchRate, targetPitchRate, 1 - Math.exp(-rawDt * 7.2));
+    this.planePitch = clamp(this.planePitch + this.planePitchRate * rawDt, -0.98, 0.98);
+
+    // Coordinated bank-to-turn physics: tilted lift vector curves heading naturally
+    // (roll < 0 = left wing down -> positive yaw = left turn)
+    const bankTurn =
+      -(9.81 * Math.tan(clamp(this.planeRoll, -1.08, 1.08))) / Math.max(70, this.planeSpeed);
+    this.planeYaw += bankTurn * 2.55 * rawDt;
+
+    // Shockwave turbulence buffeting when blast wave strikes aircraft
     let turbRoll = 0;
     let turbPitch = 0;
     if (this.planeTurbulenceTimer >= 0) {
       this.planeTurbulenceTimer += rawDt;
       const env = Math.exp(-this.planeTurbulenceTimer * 1.45) * this.planeTurbulenceStrength;
       if (env > 0.005) {
-        turbRoll = Math.sin(this.planeTurbulenceTimer * 17.0) * env * 0.42;
-        turbPitch = Math.cos(this.planeTurbulenceTimer * 13.0) * env * 0.18;
+        turbRoll = Math.sin(this.planeTurbulenceTimer * 17.0) * env * 0.38;
+        turbPitch = Math.cos(this.planeTurbulenceTimer * 13.0) * env * 0.16;
       } else {
         this.planeTurbulenceTimer = -1;
       }
     }
 
-    const targetRoll = clamp(-this.planeTurnRate * 0.65, -1.15, 1.15) + turbRoll;
-    this.planeRoll = lerp(this.planeRoll, targetRoll, 1 - Math.exp(-rawDt * 7.5));
-
-    const effPitch = clamp(this.planePitch + turbPitch, -1.1, 1.1);
+    const effPitch = clamp(this.planePitch + turbPitch, -1.05, 1.05);
     const cosP = Math.cos(effPitch);
     this._planeFwd.set(Math.sin(this.planeYaw) * cosP, Math.sin(effPitch), Math.cos(this.planeYaw) * cosP);
-    this.planePos.addScaledVector(this._planeFwd, effectiveSpeed * rawDt);
+    this.planePos.addScaledVector(this._planeFwd, this.planeSpeed * rawDt);
+
+    // Store transient turbulence visibly in roll for HUD & model rendering
+    this.planeRoll = clamp(this.planeRoll + turbRoll * rawDt * 4.0, -1.24, 1.24);
 
     // Keep within 270 km world bounds and above terrain floor
     this.planePos.x = clamp(this.planePos.x, -126000, 126000);
@@ -1021,7 +1054,7 @@ export class TrinityEngine {
     this.planePos.y = Math.min(this.planePos.y, 92000);
 
     const gnd = getTerrainHeight(this.planePos.x, this.planePos.z, this.activeMapId);
-    const minAlt = gnd + 12.0;
+    const minAlt = gnd + 16.0;
     if (this.planePos.y < minAlt) {
       this.planePos.y = minAlt;
       if (this.planePitch < 0) {
@@ -1030,7 +1063,7 @@ export class TrinityEngine {
     }
   }
 
-  private updateFlightCamera(): void {
+  private updateFlightCamera(snapBlend = 0.24): void {
     const cosP = Math.cos(this.planePitch);
     this._planeFwd.set(
       Math.sin(this.planeYaw) * cosP,
@@ -1041,30 +1074,41 @@ export class TrinityEngine {
     this._planeQuat.setFromEuler(this._planeEuler);
     this._planeUp.set(0, 1, 0).applyQuaternion(this._planeQuat);
     // Blend world up and aircraft up for smooth horizon clarity
-    this._planeUp.lerp(THREE.Object3D.DEFAULT_UP, 0.72).normalize();
+    this._planeUp.lerp(THREE.Object3D.DEFAULT_UP, 0.68).normalize();
 
     if (this.flightCamMode === 'cockpit') {
-      this._planeCamPos.copy(this.planePos).addScaledVector(this._planeFwd, 15.2).addScaledVector(this._planeUp, 1.1);
-      this._planeCamTarget.copy(this._planeCamPos).addScaledVector(this._planeFwd, 180);
+      this._planeCamPos.copy(this.planePos).addScaledVector(this._planeFwd, 15.6).addScaledVector(this._planeUp, 1.15);
+      this._planeCamTarget.copy(this._planeCamPos).addScaledVector(this._planeFwd, 220);
     } else {
+      // Standoff cinematic chase camera with gentle inertial lag
       this._planeCamPos
         .copy(this.planePos)
-        .addScaledVector(this._planeFwd, -52)
-        .addScaledVector(this._planeUp, 14.5);
+        .addScaledVector(this._planeFwd, -74)
+        .addScaledVector(this._planeUp, 19.5);
       this._planeCamTarget
         .copy(this.planePos)
-        .addScaledVector(this._planeFwd, 48)
-        .addScaledVector(this._planeUp, 3.0);
+        .addScaledVector(this._planeFwd, 54)
+        .addScaledVector(this._planeUp, 3.5);
     }
 
     const gnd = getTerrainHeight(this._planeCamPos.x, this._planeCamPos.z, this.activeMapId);
-    if (this._planeCamPos.y < gnd + 3.0) {
-      this._planeCamPos.y = gnd + 3.0;
+    if (this._planeCamPos.y < gnd + 3.5) {
+      this._planeCamPos.y = gnd + 3.5;
     }
 
-    this.camera.position.copy(this._planeCamPos);
-    this.controls.target.copy(this._planeCamTarget);
-    this.camera.lookAt(this._planeCamTarget);
+    if (this.flightCamMode === 'chase' && snapBlend < 0.99 && this._chaseCamPos.lengthSq() > 1) {
+      this._chaseCamPos.lerp(this._planeCamPos, snapBlend);
+      this._chaseCamTarget.lerp(this._planeCamTarget, snapBlend);
+      this.camera.position.copy(this._chaseCamPos);
+      this.controls.target.copy(this._chaseCamTarget);
+      this.camera.lookAt(this._chaseCamTarget);
+    } else {
+      this._chaseCamPos.copy(this._planeCamPos);
+      this._chaseCamTarget.copy(this._planeCamTarget);
+      this.camera.position.copy(this._planeCamPos);
+      this.controls.target.copy(this._planeCamTarget);
+      this.camera.lookAt(this._planeCamTarget);
+    }
   }
 
   public possessNearestPerson(): void {
@@ -1889,9 +1933,6 @@ export class TrinityEngine {
 
     const boosting =
       this.flightActive && (this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight'));
-    const planeDispSpeed = boosting
-      ? Math.min(1500, Math.max(this.planeSpeed * 2.8, 520))
-      : this.planeSpeed;
     const planeGroundY = this.flightActive
       ? getTerrainHeight(this.planePos.x, this.planePos.z, this.activeMapId)
       : 0;
@@ -1938,8 +1979,10 @@ export class TrinityEngine {
       flightActive: this.flightActive,
       flightCamMode: this.flightCamMode,
       planeAltitudeM: this.flightActive ? Math.max(0, this.planePos.y - planeGroundY) : 0,
-      planeSpeedMs: this.flightActive ? planeDispSpeed : 0,
+      planeSpeedMs: this.flightActive ? this.planeSpeed : 0,
       planeHeadingDeg: headingDeg,
+      planeThrottlePct: this.flightActive ? (boosting ? 175 : Math.round(this.planeThrottle * 100)) : 65,
+      planeBankDeg: this.flightActive ? Math.round((this.planeRoll * 180) / Math.PI) : 0,
       activeRecCamId: this.activeRecCamId,
       recSignalLost: activeRecSig?.signalLost ?? false,
       recStaticLevel: activeRecSig?.staticLevel ?? 0,

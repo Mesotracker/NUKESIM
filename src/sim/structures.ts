@@ -19,7 +19,7 @@ import { VoxelBuilder } from './voxelBuilder';
 
 /**
  * Deterministic orbital pose for the two B-29 observation bombers.
- * Aircraft 0 carries CAM-06 (B-29 BELLY CAM) at ~2.4 km altitude.
+ * Aircraft 0 carries CAM-07 (B-29 BELLY CAM) at ~5.6 km altitude and ~13.8 km standoff radius.
  */
 export function getB29OrbitPose(
   index: number,
@@ -29,10 +29,10 @@ export function getB29OrbitPose(
   outDir?: THREE.Vector3
 ): void {
   const isLead = index === 0;
-  const radius = isLead ? 5940 : 7800;
-  const baseAlt = isLead ? 2400 : 3650;
-  const baseAz = isLead ? Math.atan2(4200, -4200) : Math.atan2(4200, -4200) + 1.85;
-  const omega = isLead ? 0.011 : -0.0085; // ~165-190 kt true airspeed orbit
+  const radius = isLead ? 13800 : 19200;
+  const baseAlt = isLead ? 5600 : 7400;
+  const baseAz = isLead ? Math.atan2(9750, -9750) : Math.atan2(9750, -9750) + 1.85;
+  const omega = isLead ? 0.0115 : -0.0086; // ~160-165 m/s (~315 kt) realistic bomber cruise
   const az = baseAz + simTime * omega;
   const slantDist = Math.hypot(radius, baseAlt);
   const shockArr = getShockArrivalTime(slantDist, yieldKt);
@@ -1942,7 +1942,7 @@ export function createStructuresSystem(
         getB29OrbitPose(i, t, activeYieldKt, _b29Pos, _b29Dir);
         ac.root.position.copy(_b29Pos);
         const yaw = Math.atan2(_b29Dir.x, _b29Dir.z);
-        const bank = i === 0 ? -0.09 : 0.08;
+        const bank = i === 0 ? -0.14 : 0.11;
         ac.root.rotation.set(0, yaw, bank, 'YXZ');
       }
       for (let p = 0; p < ac.props.length; p++) {

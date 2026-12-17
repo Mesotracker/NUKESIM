@@ -133,6 +133,8 @@ const INITIAL_HUD: HudSnapshot = {
   planeAltitudeM: 0,
   planeSpeedMs: 0,
   planeHeadingDeg: 0,
+  planeThrottlePct: 65,
+  planeBankDeg: 0,
   activeRecCamId: null,
   recSignalLost: false,
   recStaticLevel: 0,
@@ -948,7 +950,8 @@ export function App() {
               <span className="h-1.5 w-1.5 rounded-full bg-sky-300" />
               <span className="text-sky-200 font-semibold">B-29 PILOT</span>
               <span className="text-stone-300">
-                ALT {formatDistance(hud.planeAltitudeM)} · {Math.round(hud.planeSpeedMs)} m/s · HDG{' '}
+                ALT {formatDistance(hud.planeAltitudeM)} · {Math.round(hud.planeSpeedMs)} m/s · THR{' '}
+                {hud.planeThrottlePct}% · BANK {hud.planeBankDeg >= 0 ? `+${hud.planeBankDeg}` : hud.planeBankDeg}° · HDG{' '}
                 {String(hud.planeHeadingDeg).padStart(3, '0')}°
               </span>
               <button
@@ -959,7 +962,7 @@ export function App() {
                 {hud.flightCamMode === 'chase' ? 'CHASE (V)' : 'COCKPIT (V)'}
               </button>
               <span className="hidden md:inline text-stone-400">
-                W/S Climb/Dive · A/D Turn · Q/E Speed · Shift Turbo · Drag Steer · Esc Exit
+                A/D Bank & Turn · W/S Pitch · Q/E Throttle · Shift WEP · Drag Yoke · Esc Exit
               </span>
             </div>
           )}

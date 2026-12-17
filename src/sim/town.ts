@@ -71,9 +71,10 @@ const TOWN_FRAG = /* glsl */ `
 
     // Thermal pulse scorch on surfaces facing Ground Zero scaled by yield scorch radius
     float rGZ = length(vWorldPos.xz);
-    float facing = clamp(dot(normalize(vWorldPos), normalize(vec3(1.0, 0.0, -1.0))) * 0.5 + 0.5, 0.0, 1.0);
-    float scorch = (1.0 - smoothstep(uScorchRadius * 0.45, max(uScorchRadius * 1.15, 2400.0), rGZ)) * uThermalDose * 0.52 * facing;
-    albedo = mix(albedo, albedo * vec3(0.28, 0.23, 0.20), scorch);
+    vec3 toGZ = rGZ > 0.1 ? normalize(vec3(-vWorldPos.x, 0.0, -vWorldPos.z)) : vec3(1.0, 0.0, 0.0);
+    float facing = clamp(dot(N, toGZ) * 0.5 + 0.5, 0.0, 1.0);
+    float scorch = (1.0 - smoothstep(uScorchRadius * 0.45, max(uScorchRadius * 1.15, 2400.0), rGZ)) * uThermalDose * 0.56 * facing;
+    albedo = mix(albedo, albedo * vec3(0.26, 0.21, 0.18), scorch);
 
     // Pre-dawn hemisphere + eastern dawn sun
     vec3 skyAmb = mix(vec3(0.14, 0.20, 0.34), vec3(0.22, 0.29, 0.43), uDawnProgress);
@@ -87,7 +88,7 @@ const TOWN_FRAG = /* glsl */ `
       float dB = length(toB);
       vec3 L = toB / max(dB, 0.001);
       float ndl = clamp(dot(N, L) * 0.92 + 0.14, 0.0, 1.0);
-      float atten = 1.0 / (1.0 + pow(max(0.0001, dB) / 5200.0, 1.42));
+      float atten = 1.0 / (1.0 + pow(max(0.0001, dB) / 9200.0, 1.40));
       float closeBoost = 1.0 + 1.9 / (1.0 + dB / 700.0);
       lighting += uFireballColor * uFlashIntensity * ndl * atten * closeBoost * 3.05;
       lighting += vec3(0.54, 0.28, 0.88) * uVioletGlow * (0.25 + 0.75 * ndl) * atten * 0.68;
@@ -97,12 +98,12 @@ const TOWN_FRAG = /* glsl */ `
 
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
-    float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 22500.0, 1.48)), 0.0, 0.92);
+    float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48)), 0.0, 0.90);
     gl_FragColor = vec4(mix(col, fogCol, fogAmt), 1.0);
   }
 `;
 
-type BreakMode = 'lift' | 'topple' | 'skid' | 'vanish' | 'sway';
+type BreakMode = 'lift' | 'topple' | 'skid' | 'vanish' | 'sway' | 'wall_collapse';
 
 interface BreakPiece {
   obj: THREE.Object3D;
@@ -226,7 +227,11 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
   const tarRoof = [0x4c5056, 0x41454b, 0x565a60];
   const shingle = [0x645244, 0x56463a, 0x6e5b4c];
 
-  /** Static shell: foundation, 4 walls with window/door recesses, optional porch toward street. */
+  /**
+   * Realistic progressive building shell:
+   * - Foundation slab + jagged low brick/stone sill + interior floor rubble remain permanently in staticVB
+   * - Upper 4 walls + porch roof/posts detach & collapse outward when overpressure exceeds wallCollapsePsi
+   */
   const addShell = (
     vb: VoxelBuilder,
     cx: number,
@@ -237,32 +242,70 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
     palette: number[],
     frontSign: 1 | -1,
     porch: boolean,
-    voxel = 0.7
+    voxel = 0.7,
+    wallCollapsePsi = 3.2
   ) => {
     const t = Math.min(0.6, voxel * 0.8);
+    // Permanent foundation & ruined stub wall course (0.72 m high jagged base)
     vb.addCentered(cx, -0.35, cz, w + 0.7, 0.55, d + 0.7, 0x7c776e, 0.04);
-    vb.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5, w, h, t, voxel, palette);
-    vb.addVoxelWall(cx - w * 0.5, 0.18, cz + d * 0.5 - t, w, h, t, voxel, palette);
-    vb.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5 + t, t, h, d - t * 2, voxel, palette);
-    vb.addVoxelWall(cx + w * 0.5 - t, 0.18, cz - d * 0.5 + t, t, h, d - t * 2, voxel, palette);
+    vb.addCentered(cx, 0.12, cz, w - 0.8, 0.20, d - 0.8, 0x52463a, 0.05); // interior floor
+    const stubH = 0.72;
+    vb.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5, w, stubH, t, voxel, palette);
+    vb.addVoxelWall(cx - w * 0.5, 0.18, cz + d * 0.5 - t, w, stubH, t, voxel, palette);
+    vb.addVoxelWall(cx - w * 0.5, 0.18, cz - d * 0.5 + t, t, stubH, d - t * 2, voxel, palette);
+    vb.addVoxelWall(cx + w * 0.5 - t, 0.18, cz - d * 0.5 + t, t, stubH, d - t * 2, voxel, palette);
+    // Scattered interior foundation rubble visible after collapse
+    vb.addCentered(cx - w * 0.18, 0.24, cz + d * 0.12, w * 0.24, 0.35, d * 0.22, palette[0], 0.08);
+    vb.addCentered(cx + w * 0.20, 0.24, cz - d * 0.14, w * 0.22, 0.28, d * 0.20, 0x645244, 0.08);
 
-    // Street-facing door + dark window recesses
-    const fz = cz + frontSign * (d * 0.5 + 0.05);
-    vb.addCentered(cx, 0.18, fz, 1.3, Math.min(2.5, h * 0.65), 0.3, 0x3a2e23, 0.03);
+    // Collapsible upper wall enclosure pivoted at sill height (0.18 + stubH)
+    const wallVB = new VoxelBuilder(seed++);
+    const uh = Math.max(1.2, h - stubH);
+    wallVB.addVoxelWall(-w * 0.5, 0, -d * 0.5, w, uh, t, voxel, palette);
+    wallVB.addVoxelWall(-w * 0.5, 0, d * 0.5 - t, w, uh, t, voxel, palette);
+    wallVB.addVoxelWall(-w * 0.5, 0, -d * 0.5 + t, t, uh, d - t * 2, voxel, palette);
+    wallVB.addVoxelWall(w * 0.5 - t, 0, -d * 0.5 + t, t, uh, d - t * 2, voxel, palette);
+
+    const fz = frontSign * (d * 0.5 + 0.05);
+    wallVB.addCentered(0, 0, fz, 1.3, Math.min(2.1, uh * 0.65), 0.3, 0x3a2e23, 0.03);
     const wins = Math.max(1, Math.floor(w / 3.6));
     for (let i = 0; i < wins; i++) {
       const off = (i - (wins - 1) * 0.5) * 3.2;
       if (Math.abs(off) < 1.5) continue;
-      vb.addCentered(cx + off, 0.18 + h * 0.44, fz, 1.25, 1.15, 0.22, 0x141c24, 0.02);
-      vb.addCentered(cx + off, 0.18 + h * 0.44, cz - frontSign * (d * 0.5 + 0.05), 1.25, 1.15, 0.22, 0x141c24, 0.02);
+      wallVB.addCentered(off, h * 0.44 - stubH, fz, 1.25, 1.15, 0.22, 0x141c24, 0.02);
+      wallVB.addCentered(off, h * 0.44 - stubH, -fz, 1.25, 1.15, 0.22, 0x141c24, 0.02);
     }
+    const wallMesh = new THREE.Mesh(wallVB.build(), townMat);
+    wallMesh.position.set(cx, 0.18 + stubH, cz);
+    townRoot.add(wallMesh);
+    {
+      const o = outward();
+      addPiece(
+        wallMesh,
+        0.58 + rand() * 0.28,
+        'wall_collapse',
+        o.x,
+        o.z,
+        h * 0.42,
+        0,
+        0,
+        wallCollapsePsi
+      );
+    }
+
     if (porch) {
       const pz = cz + frontSign * (d * 0.5 + 1.35);
-      vb.addCentered(cx, 0, pz, w - 1.2, 0.3, 2.7, 0x6f5a45, 0.04);
-      vb.addCentered(cx, h - 0.45, pz, w - 0.6, 0.28, 3.0, tarRoof[0], 0.04);
+      vb.addCentered(cx, 0, pz, w - 1.2, 0.3, 2.7, 0x6f5a45, 0.04); // permanent porch deck
+      const porchVB = new VoxelBuilder(seed++);
+      porchVB.addCentered(0, h - 0.63, 0, w - 0.6, 0.28, 3.0, tarRoof[0], 0.04);
       for (const px of [-w * 0.38, -w * 0.12, w * 0.12, w * 0.38]) {
-        vb.addCentered(cx + px, 0.3, cz + frontSign * (d * 0.5 + 2.45), 0.26, h - 0.78, 0.26, 0x5c4836, 0.03);
+        porchVB.addCentered(px, 0.12, frontSign * 1.1, 0.26, h - 0.78, 0.26, 0x5c4836, 0.03);
       }
+      const porchMesh = new THREE.Mesh(porchVB.build(), townMat);
+      porchMesh.position.set(cx, 0.18, pz);
+      townRoot.add(porchMesh);
+      const po = outward();
+      addPiece(porchMesh, 0.18 + rand() * 0.14, 'topple', po.x, po.z, h * 0.45, 0, 0, 0.95);
     }
   };
 
@@ -342,7 +385,7 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
   addGlass(-52, 24.35, 3.05, 1.25, 1.15, 0.03);
 
   // B2: Two-story Hotel & Saloon (balcony)
-  addShell(staticVB, -22, 20, 15, 11, 8.2, brick, -1, false, 0.75);
+  addShell(staticVB, -22, 20, 15, 11, 8.2, brick, -1, false, 0.75, 4.8);
   staticVB.addCentered(-22, 5.1, 13.6, 14.0, 0.32, 2.6, 0x6b5540, 0.04); // balcony deck
   for (const bx of [-28, -22, -16]) {
     staticVB.addCentered(bx, 5.1, 12.55, 0.24, 2.9, 0.24, 0x5c4836, 0.03);
@@ -357,7 +400,7 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
   addGlass(-17, 14.4, 6.6, 1.3, 1.25, 0.03);
 
   // B3: First National Bank (stone, heavy cornice)
-  addShell(staticVB, 2, 19, 13, 9.5, 5.8, [0x9c8f7c, 0x8e8270, 0xa89b87], -1, true, 0.7);
+  addShell(staticVB, 2, 19, 13, 9.5, 5.8, [0x9c8f7c, 0x8e8270, 0xa89b87], -1, true, 0.7, 5.4);
   staticVB.addCentered(2, 5.95, 19, 13.9, 0.55, 10.4, 0x6e6355, 0.04);
   addRoofPiece(2, 19, 13, 9.5, 6.5, 4, tarRoof, 0.34);
   addGlass(-1, 14.15, 3.2, 1.35, 1.3, 0.03);
@@ -517,21 +560,45 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
     addGlass(hx - 2.2, hz + (hz > 0 ? -1 : 1) * (hd * 0.5 + 0.05), 2.75, 1.1, 1.05, 0.03);
   }
 
-  // --- SIDE STREET HOUSES & STRUCTURES ---
+  // --- SIDE STREET HOUSES & EXPANDED TOWNSHIP STRUCTURES ---
   for (const [hx, hz, hw, hd] of [
     [-70, 16, 10, 8],
     [-70, -16, 10, 8],
     [72, 14, 9.5, 7.5],
     [74, -14, 9.5, 7.5],
+    [-68, 36, 10.5, 8],
+    [68, -36, 11, 8],
+    [40, -40, 10, 7.5],
   ] as Array<[number, number, number, number]>) {
-    addShell(staticVB, hx, hz, hw, hd, 4.0, clapboard, hz > 0 ? -1 : 1, true, 0.66);
+    addShell(staticVB, hx, hz, hw, hd, 4.0, clapboard, hz > 0 ? -1 : 1, true, 0.66, 2.8);
     addRoofPiece(hx, hz, hw, hd, 4.35, 5, shingle, 0.22);
     addChimney(hx + hw * 0.3, hz + hd * 0.28, 0.95, 2.8, 4.2, 0.5);
     addGlass(hx - 2.2, hz + (hz > 0 ? -1 : 1) * (hd * 0.5 + 0.05), 2.75, 1.1, 1.05, 0.03);
   }
 
+  // Brick Pharmacy & Barbershop (North 2nd Ave)
+  addShell(staticVB, 44, 38, 13, 9, 5.4, brick, -1, true, 0.70, 4.4);
+  addFalseFront(44, 38 - 4.5 - 0.45, 13.6, 7.2, -1, 0.30, 0.65);
+  addRoofPiece(44, 38, 13, 9, 5.75, 4, tarRoof, 0.28);
+  addGlass(40, 33.4, 3.0, 1.2, 1.15, 0.03);
+  addGlass(48, 33.4, 3.0, 1.2, 1.15, 0.03);
+
+  // Sheriff's Office & Stone Jailhouse (SW district)
+  addShell(staticVB, -74, -36, 11, 8.5, 4.6, [0x928775, 0x837968], 1, true, 0.70, 5.2);
+  addRoofPiece(-74, -36, 11, 8.5, 4.95, 4, tarRoof, 0.32);
+  addGlass(-77, -31.7, 2.9, 1.15, 1.1, 0.03);
+
+  // Blacksmith Forge & Repair Shed (South Main alley)
+  addShell(staticVB, 16, -22, 10, 8, 4.2, clapboard, 1, false, 0.68, 2.9);
+  addRoofPiece(16, -22, 10, 8, 4.55, 4, shingle, 0.24);
+  addChimney(19, -24, 1.25, 3.8, 4.4, 0.50);
+
+  // Livery Stable & Hay Loft Barn (NE edge)
+  addShell(staticVB, 74, 38, 14, 10.5, 5.8, [0x823e32, 0x74362b], -1, false, 0.72, 2.7);
+  addRoofPiece(74, 38, 14, 10.5, 6.15, 6, shingle, 0.26);
+
   // Telephone exchange (small brick office)
-  addShell(staticVB, -8, -32, 9, 7, 4.4, brick, 1, false, 0.68);
+  addShell(staticVB, -8, -32, 9, 7, 4.4, brick, 1, false, 0.68, 4.5);
   addRoofPiece(-8, -32, 9, 7, 4.75, 4, tarRoof, 0.28);
 
   // Wooden water tower (tank slides off legs at +1.4 s)
@@ -691,17 +758,21 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
   addPickup(-20, -40.5, 1.15, 0.16);
   addPickup(-36, -34.0, 2.85, 0.18);
 
-  // Map-appropriate town perimeter trees (pines in river valley, cottonwoods in desert)
-  for (const [tx, tz, sc] of [
-    [-58, 30, 1.15],
-    [-8, 31, 1.05],
-    [44, 30, 1.1],
-    [-56, -33, 1.0],
-    [22, -33, 1.15],
-    [52, 32, 1.05],
-    [-64, 42, 1.2],
-  ] as Array<[number, number, number]>) {
-    if (mapId === 'river_valley') {
+  // Map-appropriate town perimeter trees (spruce/aspen in valley, cottonwoods/juniper in desert)
+  for (const [tx, tz, sc, kind] of [
+    [-58, 30, 1.15, 0],
+    [-8, 31, 1.05, 1],
+    [44, 30, 1.1, 0],
+    [-56, -33, 1.0, 1],
+    [22, -33, 1.15, 0],
+    [52, 32, 1.05, 1],
+    [-64, 42, 1.2, 0],
+    [60, -32, 1.15, 0],
+    [-34, 44, 1.1, 1],
+    [12, 46, 1.2, 0],
+    [82, 24, 1.1, 1],
+  ] as Array<[number, number, number, number]>) {
+    if (mapId === 'river_valley' || kind === 0) {
       staticVB.addCentered(tx, 0, tz, 0.65 * sc, 5.6 * sc, 0.65 * sc, 0x4b3828, 0.05);
       for (let tier = 0; tier < 4; tier++) {
         const y0 = (2.8 + tier * 1.9) * sc;
@@ -774,9 +845,9 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
       });
     }
   };
-  spawnDebris(260, 3.4, 0.03, 10, 30, 2, 11, 120, 0.14, 0.42);
-  spawnDebris(320, 4.8, 0.35, 12, 42, 3, 16, 130, 0.32, 1.15);
-  spawnDebris(220, 2.2, 1.35, 8, 30, 2, 11, 140, 0.3, 1.0);
+  spawnDebris(340, 3.4, 0.03, 10, 32, 2, 11, 145, 0.14, 0.42);
+  spawnDebris(420, 4.8, 0.35, 12, 44, 3, 16, 155, 0.32, 1.15);
+  spawnDebris(340, 2.2, 0.85, 8, 34, 2, 12, 155, 0.34, 1.18);
 
   const debrisGeo = new THREE.BoxGeometry(1, 1, 1);
   const debrisMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -841,6 +912,7 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
         p.obj.visible = true;
         p.obj.position.copy(p.base);
         p.obj.quaternion.copy(p.baseQuat);
+        p.obj.scale.set(1, 1, 1);
         continue;
       }
       if (p.mode === 'vanish') {
@@ -849,7 +921,19 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
       }
       p.obj.visible = true;
       const blastBoost = clamp(Math.sqrt(peakPsi / 1.4), 0.75, 2.8);
-      if (p.mode === 'lift') {
+      if (p.mode === 'wall_collapse') {
+        const f = smoothstep(0, 1.15, dt);
+        const bounce = Math.exp(-dt * 4.2) * Math.sin(dt * 12.0) * 0.055 * smoothstep(0.55, 0.95, dt);
+        const ang = f * Math.PI * 0.44 - bounce;
+        p.obj.quaternion.setFromAxisAngle(p.axis, ang).multiply(p.baseQuat);
+        p.obj.position.set(
+          p.base.x + p.outX * Math.sin(ang) * p.dist * 0.9,
+          p.base.y - f * 0.35,
+          p.base.z + p.outZ * Math.sin(ang) * p.dist * 0.9
+        );
+        p.obj.scale.set(1 + f * 0.08, Math.max(0.24, 1 - f * 0.68), 1 + f * 0.08);
+      } else if (p.mode === 'lift') {
+        p.obj.scale.set(1, 1, 1);
         const f = smoothstep(0, 1.6, dt);
         const arc = Math.sin(Math.min(f * 1.25, 1) * Math.PI) * p.lift * blastBoost - f * f * 2.6;
         p.obj.position.set(
@@ -859,6 +943,7 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
         );
         p.obj.quaternion.setFromAxisAngle(p.axis, p.spin * f * 1.9).multiply(p.baseQuat);
       } else if (p.mode === 'topple') {
+        p.obj.scale.set(1, 1, 1);
         const f = smoothstep(0, 1.05, dt);
         const bounce = Math.exp(-dt * 3.6) * Math.sin(dt * 11.0) * 0.075 * smoothstep(0.55, 0.95, dt);
         const ang = f * Math.PI * 0.475 - bounce;
@@ -869,6 +954,7 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
           p.base.z + p.outZ * Math.sin(ang) * p.dist * 0.55
         );
       } else if (p.mode === 'skid') {
+        p.obj.scale.set(1, 1, 1);
         const drag = (1 - Math.exp(-dt * 0.85)) / 0.85;
         const hop = Math.sin(Math.min(dt * 1.6, Math.PI)) * p.lift * Math.exp(-dt * 1.2);
         p.obj.position.set(
@@ -878,6 +964,7 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
         );
         p.obj.quaternion.setFromAxisAngle(p.axis, p.spin * drag * 2.2).multiply(p.baseQuat);
       } else {
+        p.obj.scale.set(1, 1, 1);
         const sway = Math.exp(-dt * 2.1) * Math.sin(dt * 7.2) * 0.3;
         p.obj.quaternion.setFromAxisAngle(p.axis, sway).multiply(p.baseQuat);
       }

@@ -240,32 +240,33 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   // Gentle rise moving south toward S-10000
   h += smoothstep(4500, 11000, z) * 14.0;
 
-  // Dramatic stepped eastern escarpment / Timberline ridges
-  const ridgeWarp = (fbm2D(z * 0.00022 + 19.0, 2.3, 4) - 0.5) * 3400;
-  const oscuraX = x - (9400 + ridgeWarp);
-  if (oscuraX > -2400) {
-    const t = clamp((oscuraX + 2400) / 7200, 0, 1.5);
-    const scarp = Math.pow(clamp(t, 0, 1), 1.65) * 1040;
-    const mesaDetail = (fbm2D(x * 0.00038 + 4.1, z * 0.00038 - 1.9, 5) - 0.42) * 520;
+  // Smooth sculptural eastern escarpment / Timberline massif (broad foothills + rounded ridged crests)
+  const ridgeWarp = (fbm2D(z * 0.00018 + 19.0, 2.3, 4) - 0.5) * 3200;
+  const oscuraX = x - (9600 + ridgeWarp);
+  if (oscuraX > -2800) {
+    const t = clamp((oscuraX + 2800) / 8600, 0, 1.5);
+    const baseMassif = Math.pow(clamp(t, 0, 1), 1.45) * 860;
+    const ridgeSample = fbm2D(x * 0.00024 + 4.1, z * 0.00024 - 1.9, 4);
+    const roundedRidge = Math.pow(1.0 - Math.abs(ridgeSample * 2.0 - 1.0), 1.35);
+    const subRoll = (fbm2D(x * 0.00055 - 2.3, z * 0.00055 + 6.1, 3) - 0.5) * 140;
     const peakBoost =
-      Math.exp(-Math.pow((z + 1800) / 5200, 2)) * 290 +
-      Math.exp(-Math.pow((z - 6800) / 4800, 2)) * 210;
-    const rawMtn = Math.max(0, (scarp + peakBoost + mesaDetail) * smoothstep(-2400, 1200, oscuraX));
-    const strata = Math.floor(rawMtn / 78) * 78 + smoothstep(0, 78, rawMtn % 78) * 42;
-    h += lerp(rawMtn, strata, isValley ? 0.28 : 0.55);
+      Math.exp(-Math.pow((z + 1800) / 6200, 2)) * 280 +
+      Math.exp(-Math.pow((z - 6800) / 5600, 2)) * 210;
+    const mask = smoothstep(-2800, 1800, oscuraX);
+    h += Math.max(0, (baseMassif * (0.55 + 0.65 * roundedRidge) + peakBoost * (0.65 + 0.55 * ridgeSample) + subRoll) * mask);
   }
 
-  // Western mountain spine
+  // Smooth western mountain spine (eroded foothills + rolling alpine ridges)
   if (x < -9400) {
-    const wanderingFront = (noise2D(z * 0.00027 + 13.7, 2.4) - 0.5) * 1700;
+    const wanderingFront = (fbm2D(z * 0.00019 + 13.7, 2.4, 3) - 0.5) * 2200;
     const depth = -x - 10300 + wanderingFront;
     if (depth > 0) {
-      const foothill = smoothstep(0, 4800, depth);
-      const spine = smoothstep(2400, 10600, depth);
-      const peakNoise = fbm2D(z * 0.00058 + 7.2, x * 0.00021 - 3.6, 4);
-      const sawtooth = Math.abs(Math.sin(z * 0.00049 + peakNoise * 3.2));
-      const serration = Math.pow(sawtooth, 2.2) * 380;
-      h += foothill * (230 + peakNoise * 440) + spine * (350 + serration + peakNoise * 350);
+      const foothill = smoothstep(0, 5600, depth);
+      const spine = smoothstep(2800, 12800, depth);
+      const ridgeN = fbm2D(z * 0.00022 + 7.2, x * 0.00018 - 3.6, 4);
+      const ridgeCrest = Math.pow(1.0 - Math.abs(ridgeN * 2.0 - 1.0), 1.4);
+      const saddle = fbm2D(z * 0.00048 - 1.4, x * 0.00032 + 5.1, 3);
+      h += foothill * (180 + ridgeN * 280) + spine * (220 + ridgeCrest * 390 + saddle * 180);
     }
   }
 
@@ -275,40 +276,41 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   const valleyOpenCorridor =
     1.0 - smoothstep(-9200, -6800, x) * (1.0 - smoothstep(4200, 8200, x));
 
-  // Northward mesas / timber ridges (flanking east & west beyond the open valley corridor)
+  // Northward mesas / Front Range foothills (smooth layered massifs, zero stair-step spikes)
   if (z < -9700 && valleyOpenCorridor > 0.001) {
-    const wanderingFront = (noise2D(x * 0.00025 - 6.1, 8.8) - 0.5) * 2000;
+    const wanderingFront = (fbm2D(x * 0.00018 - 6.1, 8.8, 3) - 0.5) * 2400;
     const depth = -z - 10800 + wanderingFront;
     if (depth > 0) {
-      const mesa = smoothstep(0, 5200, depth);
-      const farSpine = smoothstep(3300, 11500, depth);
-      const ridge = fbm2D(x * 0.00041 - 12.0, z * 0.00017 + 5.8, 4);
-      const butte = Math.pow(Math.max(0, Math.sin(x * 0.00075 + ridge * 2.8)), 2.0);
-      const rawMesa = mesa * (210 + ridge * 530) + farSpine * (200 + butte * 480);
-      h +=
-        lerp(rawMesa, Math.floor(rawMesa / 82) * 82 + (rawMesa % 82) * 0.46, isValley ? 0.25 : 0.46) *
-        valleyOpenCorridor;
+      const mesa = smoothstep(0, 6200, depth);
+      const farSpine = smoothstep(3800, 13600, depth);
+      const ridge = fbm2D(x * 0.00021 - 12.0, z * 0.00015 + 5.8, 4);
+      const crest = Math.pow(1.0 - Math.abs(ridge * 2.0 - 1.0), 1.35);
+      const roll = fbm2D(x * 0.00046 + 3.2, z * 0.00035 - 4.4, 3);
+      const rawMesa = mesa * (170 + ridge * 310) + farSpine * (180 + crest * 380 + roll * 140);
+      h += rawMesa * valleyOpenCorridor;
     }
   }
 
   // Southern distant rim (flanking east & west beyond the open valley corridor)
   if (z > 11000 && valleyOpenCorridor > 0.001) {
-    const wanderingFront = (noise2D(x * 0.00024 + 2.7, -9.1) - 0.5) * 1500;
+    const wanderingFront = (fbm2D(x * 0.00019 + 2.7, -9.1, 3) - 0.5) * 1900;
     const depth = z - 12200 + wanderingFront;
     if (depth > 0) {
-      const foothill = smoothstep(0, 5500, depth);
-      const distant = smoothstep(3400, 12000, depth);
-      const ridge = fbm2D(x * 0.00039 + 4.8, z * 0.00025 + 11.0, 4);
-      h += (foothill * (180 + ridge * 420) + distant * (140 + ridge * 520)) * valleyOpenCorridor;
+      const foothill = smoothstep(0, 6400, depth);
+      const distant = smoothstep(3800, 13800, depth);
+      const ridge = fbm2D(x * 0.00023 + 4.8, z * 0.00019 + 11.0, 4);
+      const crest = Math.pow(1.0 - Math.abs(ridge * 2.0 - 1.0), 1.35);
+      h += (foothill * (150 + ridge * 280) + distant * (160 + crest * 360)) * valleyOpenCorridor;
     }
   }
 
   // Broad outer highland & distant Colorado Front Range mountains flanking east/west out to ±135 km
   if (r > 20000 && valleyOpenCorridor > 0.001) {
-    const outerBand = smoothstep(20000, 62000, r);
-    const outerRidge = fbm2D(x * 0.000075 + 4.4, z * 0.000075 - 2.9, 4);
-    const outerPeaks = Math.pow(Math.max(0, fbm2D(x * 0.00016 - 7.1, z * 0.00016 + 5.2, 3)), 1.6);
-    h += outerBand * (160 + outerRidge * 560 + outerPeaks * 520) * valleyOpenCorridor;
+    const outerBand = smoothstep(20000, 66000, r);
+    const outerRidge = fbm2D(x * 0.000065 + 4.4, z * 0.000065 - 2.9, 4);
+    const outerCrest = Math.pow(1.0 - Math.abs(outerRidge * 2.0 - 1.0), 1.3);
+    const outerDetail = fbm2D(x * 0.00014 - 7.1, z * 0.00014 + 5.2, 3);
+    h += outerBand * (140 + outerRidge * 410 + outerCrest * 420 + outerDetail * 140) * valleyOpenCorridor;
   }
 
   // Graded Rocky Mountain highway & town valley floor along x = -4000 (z = -94 km .. +38 km)
@@ -618,6 +620,219 @@ function buildVoxelTerrainPatch(
 }
 
 /**
+ * Builds a continuous shared-vertex 3D triangulated terrain ring covering
+ * [-outerHalf..outerHalf] skipping inside [-innerHalf..innerHalf], with
+ * analytic finite-difference 3D normals and overlapping inner/outer boundary skirts
+ * so distant mountains & plains have rich 3D shading and zero ring-seam cracks.
+ */
+function buildSmoothTerrainRing(
+  outerHalf: number,
+  innerHalf: number,
+  cellSize: number,
+  skirtDrop: number,
+  mapId: MapId
+): THREE.BufferGeometry {
+  const n = Math.round((outerHalf * 2) / cellSize);
+  const stride = n + 1;
+  const vertCount = stride * stride;
+  const heights = new Float32Array(vertCount);
+  const normX = new Float32Array(vertCount);
+  const normY = new Float32Array(vertCount);
+  const normZ = new Float32Array(vertCount);
+  const colR = new Float32Array(vertCount);
+  const colG = new Float32Array(vertCount);
+  const colB = new Float32Array(vertCount);
+
+  const eps = Math.max(12.0, cellSize * 0.35);
+  for (let iz = 0; iz <= n; iz++) {
+    const wz = -outerHalf + iz * cellSize;
+    for (let ix = 0; ix <= n; ix++) {
+      const wx = -outerHalf + ix * cellSize;
+      const idx = iz * stride + ix;
+      const h = getContinuousTerrainHeight(wx, wz, mapId);
+      const hxP = getContinuousTerrainHeight(wx + eps, wz, mapId);
+      const hxN = getContinuousTerrainHeight(wx - eps, wz, mapId);
+      const hzP = getContinuousTerrainHeight(wx, wz + eps, mapId);
+      const hzN = getContinuousTerrainHeight(wx, wz - eps, mapId);
+
+      const dhdx = (hxP - hxN) / (2 * eps);
+      const dhdz = (hzP - hzN) / (2 * eps);
+      const invLen = 1.0 / Math.hypot(dhdx, 1.0, dhdz);
+      const ny = invLen;
+
+      heights[idx] = h;
+      normX[idx] = -dhdx * invLen;
+      normY[idx] = ny;
+      normZ[idx] = -dhdz * invLen;
+
+      const hex = pickTerrainColor(wx, wz, h, ix, iz, mapId);
+      _tmpCol.setHex(hex);
+      // Subtle slope darkening & rock strata exposure on steeper 3D mountain faces
+      const slopeRock = smoothstep(0.95, 0.72, ny);
+      const strataBand = Math.sin(h * 0.045 + (noise2D(wx * 0.00025, wz * 0.00025) - 0.5) * 3.0) * 0.05;
+      const j = (hash2(ix * 19 + 31, iz * 23 - 17) - 0.5) * 0.045 + strataBand;
+      const rockTint = mapId === 'river_valley' ? 0.86 : 0.90;
+      colR[idx] = clamp(lerp(_tmpCol.r, _tmpCol.r * rockTint, slopeRock * 0.45) + j, 0.02, 1.0);
+      colG[idx] = clamp(lerp(_tmpCol.g, _tmpCol.g * rockTint * 0.96, slopeRock * 0.45) + j * 0.92, 0.02, 1.0);
+      colB[idx] = clamp(lerp(_tmpCol.b, _tmpCol.b * rockTint * 0.94, slopeRock * 0.45) + j * 0.85, 0.02, 1.0);
+    }
+  }
+
+  // Count active quads (any quad whose center is outside the inner cutout)
+  const activeQuad = new Uint8Array(n * n);
+  let activeCount = 0;
+  for (let iz = 0; iz < n; iz++) {
+    const cz = -outerHalf + (iz + 0.5) * cellSize;
+    for (let ix = 0; ix < n; ix++) {
+      const cx = -outerHalf + (ix + 0.5) * cellSize;
+      if (innerHalf > 0 && Math.abs(cx) < innerHalf && Math.abs(cz) < innerHalf) continue;
+      activeQuad[iz * n + ix] = 1;
+      activeCount++;
+    }
+  }
+
+  // Map used grid vertices to compact mesh vertices + reserve room for edge skirt quads
+  const gridToMesh = new Int32Array(vertCount).fill(-1);
+  let usedVerts = 0;
+  for (let iz = 0; iz < n; iz++) {
+    for (let ix = 0; ix < n; ix++) {
+      if (!activeQuad[iz * n + ix]) continue;
+      const v00 = iz * stride + ix;
+      const v10 = v00 + 1;
+      const v01 = (iz + 1) * stride + ix;
+      const v11 = v01 + 1;
+      if (gridToMesh[v00] < 0) gridToMesh[v00] = usedVerts++;
+      if (gridToMesh[v10] < 0) gridToMesh[v10] = usedVerts++;
+      if (gridToMesh[v01] < 0) gridToMesh[v01] = usedVerts++;
+      if (gridToMesh[v11] < 0) gridToMesh[v11] = usedVerts++;
+    }
+  }
+
+  // Count boundary edges for downward skirts (eliminates any ring boundary seam)
+  let borderEdges = 0;
+  for (let iz = 0; iz < n; iz++) {
+    for (let ix = 0; ix < n; ix++) {
+      if (!activeQuad[iz * n + ix]) continue;
+      if (ix + 1 === n || !activeQuad[iz * n + (ix + 1)]) borderEdges++;
+      if (ix === 0 || !activeQuad[iz * n + (ix - 1)]) borderEdges++;
+      if (iz + 1 === n || !activeQuad[(iz + 1) * n + ix]) borderEdges++;
+      if (iz === 0 || !activeQuad[(iz - 1) * n + ix]) borderEdges++;
+    }
+  }
+
+  const totalVerts = usedVerts + borderEdges * 4;
+  const totalIndices = activeCount * 6 + borderEdges * 6;
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const indices = new Uint32Array(totalIndices);
+
+  for (let iz = 0; iz <= n; iz++) {
+    const wz = -outerHalf + iz * cellSize;
+    for (let ix = 0; ix <= n; ix++) {
+      const idx = iz * stride + ix;
+      const mv = gridToMesh[idx];
+      if (mv < 0) continue;
+      const wx = -outerHalf + ix * cellSize;
+      const p = mv * 3;
+      positions[p] = wx;
+      positions[p + 1] = heights[idx];
+      positions[p + 2] = wz;
+      normals[p] = normX[idx];
+      normals[p + 1] = normY[idx];
+      normals[p + 2] = normZ[idx];
+      colors[p] = colR[idx];
+      colors[p + 1] = colG[idx];
+      colors[p + 2] = colB[idx];
+    }
+  }
+
+  let iCursor = 0;
+  for (let iz = 0; iz < n; iz++) {
+    for (let ix = 0; ix < n; ix++) {
+      if (!activeQuad[iz * n + ix]) continue;
+      const a = gridToMesh[iz * stride + ix];
+      const b = gridToMesh[iz * stride + ix + 1];
+      const c = gridToMesh[(iz + 1) * stride + ix + 1];
+      const d = gridToMesh[(iz + 1) * stride + ix];
+      // Winding matches +Y up (CCW looking down -Y: a=(x0,z0), d=(x0,z1), c=(x1,z1), b=(x1,z0))
+      indices[iCursor++] = a;
+      indices[iCursor++] = d;
+      indices[iCursor++] = c;
+      indices[iCursor++] = a;
+      indices[iCursor++] = c;
+      indices[iCursor++] = b;
+    }
+  }
+
+  let vCursor = usedVerts;
+  const pushSkirt = (gA: number, wxA: number, wzA: number, gB: number, wxB: number, wzB: number, sNx: number, sNz: number) => {
+    const hA = heights[gA];
+    const hB = heights[gB];
+    const rA = colR[gA] * 0.76;
+    const gCA = colG[gA] * 0.74;
+    const bCA = colB[gA] * 0.72;
+    const rB = colR[gB] * 0.76;
+    const gCB = colG[gB] * 0.74;
+    const bCB = colB[gB] * 0.72;
+    const base = vCursor;
+    const p = base * 3;
+    positions[p] = wxA; positions[p + 1] = hA - skirtDrop; positions[p + 2] = wzA;
+    positions[p + 3] = wxB; positions[p + 4] = hB - skirtDrop; positions[p + 5] = wzB;
+    positions[p + 6] = wxB; positions[p + 7] = hB; positions[p + 8] = wzB;
+    positions[p + 9] = wxA; positions[p + 10] = hA; positions[p + 11] = wzA;
+
+    for (let k = 0; k < 4; k++) {
+      normals[p + k * 3] = sNx;
+      normals[p + k * 3 + 1] = 0;
+      normals[p + k * 3 + 2] = sNz;
+    }
+    colors[p] = rA; colors[p + 1] = gCA; colors[p + 2] = bCA;
+    colors[p + 3] = rB; colors[p + 4] = gCB; colors[p + 5] = bCB;
+    colors[p + 6] = rB; colors[p + 7] = gCB; colors[p + 8] = bCB;
+    colors[p + 9] = rA; colors[p + 10] = gCA; colors[p + 11] = bCA;
+
+    indices[iCursor++] = base;
+    indices[iCursor++] = base + 1;
+    indices[iCursor++] = base + 2;
+    indices[iCursor++] = base;
+    indices[iCursor++] = base + 2;
+    indices[iCursor++] = base + 3;
+    vCursor += 4;
+  };
+
+  for (let iz = 0; iz < n; iz++) {
+    const z0 = -outerHalf + iz * cellSize;
+    const z1 = z0 + cellSize;
+    for (let ix = 0; ix < n; ix++) {
+      if (!activeQuad[iz * n + ix]) continue;
+      const x0 = -outerHalf + ix * cellSize;
+      const x1 = x0 + cellSize;
+      if (ix + 1 === n || !activeQuad[iz * n + (ix + 1)]) {
+        pushSkirt((iz + 1) * stride + (ix + 1), x1, z1, iz * stride + (ix + 1), x1, z0, 1, 0);
+      }
+      if (ix === 0 || !activeQuad[iz * n + (ix - 1)]) {
+        pushSkirt(iz * stride + ix, x0, z0, (iz + 1) * stride + ix, x0, z1, -1, 0);
+      }
+      if (iz + 1 === n || !activeQuad[(iz + 1) * n + ix]) {
+        pushSkirt((iz + 1) * stride + ix, x0, z1, (iz + 1) * stride + (ix + 1), x1, z1, 0, 1);
+      }
+      if (iz === 0 || !activeQuad[(iz - 1) * n + ix]) {
+        pushSkirt(iz * stride + (ix + 1), x1, z0, iz * stride + ix, x0, z0, 0, -1);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
  * Builds the 3D river & tributary water mesh strictly along carved river corridors in river_valley.
  */
 function buildRiverWaterGeo(): THREE.BufferGeometry {
@@ -710,28 +925,13 @@ function buildRiverWaterGeo(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Builds a composite microvoxel pine/conifer tree geometry (root flare, trunk + upper spire,
- * and 5 stepped bough tiers) with bottom-center pivot at y = 0, normalized height = 1.0,
- * and per-vertex aPart attribute (0 = wood trunk, 1 = conifer foliage).
- */
-function buildCompositeTreeGeometry(): THREE.BufferGeometry {
-  const trunkVB = new VoxelBuilder(778899);
-  trunkVB.addCentered(0, 0, 0, 0.22, 0.10, 0.22, 0x3b2c20, 0.04);
-  trunkVB.addCentered(0, 0.06, 0, 0.13, 0.44, 0.13, 0x4d392b, 0.05);
-  trunkVB.addCentered(0, 0.46, 0, 0.085, 0.34, 0.085, 0x443225, 0.04);
-  const trunkGeo = trunkVB.build();
+type TreeArchetype = 'spruce' | 'ponderosa' | 'aspen' | 'juniper';
 
-  const foliageVB = new VoxelBuilder(778900);
-  const foliageTiers: Array<[number, number, number, number]> = [
-    [0.24, 0.24, 0.62, 0x94a390],
-    [0.45, 0.22, 0.46, 0xa8b8a4],
-    [0.65, 0.20, 0.31, 0xbeceb9],
-  ];
-  for (const [ty, th, tw, col] of foliageTiers) {
-    foliageVB.addCentered(0, ty, 0, tw, th, tw, col, 0.06);
-  }
-  foliageVB.addCentered(0, 0.85, 0, 0.16, 0.17, 0.16, 0xd4e4ce, 0.04);
+function mergeTrunkFoliage(
+  trunkVB: VoxelBuilder,
+  foliageVB: VoxelBuilder
+): THREE.BufferGeometry {
+  const trunkGeo = trunkVB.build();
   const foliageGeo = foliageVB.build();
 
   const tPos = trunkGeo.attributes.position.array as Float32Array;
@@ -778,6 +978,75 @@ function buildCompositeTreeGeometry(): THREE.BufferGeometry {
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeBoundingSphere();
   return geo;
+}
+
+/**
+ * Builds 4 distinct composite microvoxel tree archetypes (bottom-center pivot y=0, height=1.0,
+ * aPart 0=bark/wood trunk, 1=foliage/needles).
+ */
+function buildTreeArchetypeGeometry(archetype: TreeArchetype): THREE.BufferGeometry {
+  if (archetype === 'spruce') {
+    const trunkVB = new VoxelBuilder(778899);
+    trunkVB.addCentered(0, 0, 0, 0.20, 0.09, 0.20, 0x392a1e, 0.04);
+    trunkVB.addCentered(0, 0.06, 0, 0.12, 0.48, 0.12, 0x4b3729, 0.05);
+    trunkVB.addCentered(0, 0.50, 0, 0.075, 0.36, 0.075, 0x433124, 0.04);
+
+    const foliageVB = new VoxelBuilder(778900);
+    const tiers: Array<[number, number, number, number]> = [
+      [0.18, 0.20, 0.56, 0x8ea08d],
+      [0.36, 0.19, 0.46, 0x9cae99],
+      [0.53, 0.18, 0.35, 0xaec0aa],
+      [0.69, 0.16, 0.24, 0xc0d2bc],
+    ];
+    for (const [ty, th, tw, col] of tiers) {
+      foliageVB.addCentered(0, ty, 0, tw, th, tw, col, 0.05);
+    }
+    foliageVB.addCentered(0, 0.84, 0, 0.13, 0.16, 0.13, 0xd4e5ce, 0.04);
+    return mergeTrunkFoliage(trunkVB, foliageVB);
+  }
+
+  if (archetype === 'ponderosa') {
+    const trunkVB = new VoxelBuilder(778911);
+    trunkVB.addCentered(0, 0, 0, 0.23, 0.11, 0.23, 0x4f3524, 0.04);
+    trunkVB.addCentered(0, 0.08, 0, 0.14, 0.52, 0.14, 0x69452e, 0.05);
+    trunkVB.addCentered(0, 0.56, 0, 0.09, 0.28, 0.09, 0x5c3c28, 0.04);
+    trunkVB.addCentered(0.11, 0.48, 0.04, 0.18, 0.055, 0.055, 0x5c3c28, 0.03);
+    trunkVB.addCentered(-0.10, 0.58, -0.05, 0.16, 0.05, 0.05, 0x5c3c28, 0.03);
+
+    const foliageVB = new VoxelBuilder(778912);
+    foliageVB.addCentered(0.06, 0.42, 0.03, 0.64, 0.19, 0.60, 0x99ab92, 0.06);
+    foliageVB.addCentered(-0.04, 0.58, -0.04, 0.58, 0.18, 0.56, 0xa8ba9f, 0.06);
+    foliageVB.addCentered(0.02, 0.74, 0.02, 0.44, 0.16, 0.44, 0xb9cbb0, 0.05);
+    foliageVB.addCentered(0, 0.87, 0, 0.24, 0.13, 0.24, 0xcbdcc2, 0.04);
+    return mergeTrunkFoliage(trunkVB, foliageVB);
+  }
+
+  if (archetype === 'aspen') {
+    const trunkVB = new VoxelBuilder(778921);
+    trunkVB.addCentered(0, 0, 0, 0.17, 0.10, 0.17, 0x9d978c, 0.04);
+    trunkVB.addCentered(0, 0.08, 0, 0.105, 0.46, 0.105, 0xc8c2b4, 0.05);
+    trunkVB.addCentered(0.08, 0.46, 0.03, 0.065, 0.24, 0.065, 0xc2bcb0, 0.04);
+    trunkVB.addCentered(-0.07, 0.49, -0.04, 0.065, 0.22, 0.065, 0xbab4a8, 0.04);
+
+    const foliageVB = new VoxelBuilder(778922);
+    foliageVB.addCentered(0, 0.50, 0, 0.58, 0.24, 0.56, 0xb9c593, 0.06);
+    foliageVB.addCentered(0.15, 0.62, 0.10, 0.44, 0.22, 0.44, 0xc9d39c, 0.06);
+    foliageVB.addCentered(-0.14, 0.65, -0.10, 0.42, 0.21, 0.42, 0xc2cd98, 0.06);
+    foliageVB.addCentered(0, 0.78, 0, 0.46, 0.20, 0.44, 0xd4dc9f, 0.05);
+    return mergeTrunkFoliage(trunkVB, foliageVB);
+  }
+
+  // pinyon / juniper gnarled foothill woodland tree
+  const trunkVB = new VoxelBuilder(778931);
+  trunkVB.addCentered(0, 0, 0, 0.24, 0.14, 0.24, 0x4b3b2d, 0.04);
+  trunkVB.addCentered(-0.07, 0.12, 0.04, 0.12, 0.34, 0.12, 0x5c4939, 0.04);
+  trunkVB.addCentered(0.09, 0.16, -0.05, 0.11, 0.32, 0.11, 0x574536, 0.04);
+
+  const foliageVB = new VoxelBuilder(778932);
+  foliageVB.addCentered(-0.14, 0.36, 0.09, 0.52, 0.25, 0.48, 0x9aa991, 0.06);
+  foliageVB.addCentered(0.16, 0.42, -0.10, 0.50, 0.26, 0.50, 0xa8b79e, 0.06);
+  foliageVB.addCentered(0.0, 0.58, 0.02, 0.56, 0.24, 0.52, 0xb6c5ac, 0.06);
+  return mergeTrunkFoliage(trunkVB, foliageVB);
 }
 
 const TERRAIN_VERT = /* glsl */ `
@@ -872,7 +1141,11 @@ const TERRAIN_FRAG = /* glsl */ `
 
     float microFade = 1.0 - smoothstep(140.0, 950.0, vDist);
     float speck = (hash21(floor(vWorldPos.xz * 1.4 + vWorldPos.y * 0.5)) - 0.5) * 0.11 * microFade;
-    vec3 albedo = max(vec3(0.02), vColor + speck);
+    // Subtle macro-to-mid 3D terrain relief shading so distant plains & mountains never look 2D/flat
+    float midDetail = (vnoise(vWorldPos.xz * 0.0045) - 0.5) * 0.14 + (vnoise(vWorldPos.xz * 0.019) - 0.5) * 0.07;
+    float rockNoise = (vnoise(vec2(vWorldPos.x * 0.0022 + vWorldPos.y * 0.015, vWorldPos.z * 0.0022)) - 0.5) * 0.18;
+    float slopeAmt = clamp((1.0 - N.y) * 3.8, 0.0, 1.0);
+    vec3 albedo = max(vec3(0.02), vColor * (1.0 + midDetail + rockNoise * slopeAmt) + speck);
 
     if (microFade > 0.05) {
       float rutX = abs(abs(vWorldPos.x) - 1.45);
@@ -1076,19 +1349,14 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [material];
 
-  // 7 concentric stepped microvoxel rings covering 270 km x 270 km (up to ±135 km for 50 Mt reach)
-  const rings: Array<[number, number, number, number, number]> = [
-    [220, 0, 2.5, 0.25, 4.0],
-    [1100, 220, 11.0, 0.5, 6.0],
-    [3800, 1100, 36.0, 1.5, 10.0],
-    [12000, 3800, 110.0, 4.0, 24.0],
-    [34000, 12000, 320.0, 20.0, 90.0],
-    [76000, 34000, 720.0, 40.0, 220.0],
-    [135000, 76000, 1400.0, 80.0, 380.0],
+  // Inner microvoxel rings (0..1.1 km) preserve crisp stepped voxels near Ground Zero
+  const voxelRings: Array<[number, number, number, number, number]> = [
+    [220, 0, 2.5, 0.25, 6.0],
+    [1100, 220, 11.0, 0.5, 10.0],
   ];
 
-  for (let i = 0; i < rings.length; i++) {
-    const [outerH, innerH, cell, yStep, skirt] = rings[i];
+  for (let i = 0; i < voxelRings.length; i++) {
+    const [outerH, innerH, cell, yStep, skirt] = voxelRings[i];
     const geo = buildVoxelTerrainPatch(0, 0, outerH, innerH, cell, yStep, skirt, mapId, 0, false);
     disposableGeos.push(geo);
     const mesh = new THREE.Mesh(geo, material);
@@ -1096,7 +1364,26 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     group.add(mesh);
   }
 
-  // High-detail local 2.2 m / 3.5 m microvoxel ground pads beneath key sites & distant Colorado towns
+  // Outer continuous 3D triangulated rings (1.05 km .. 138 km) with overlapping boundaries & deep skirts
+  // so distant mountains have real 3D relief and zero cracks between rings.
+  const smoothRings: Array<[number, number, number, number]> = [
+    [3800, 1050, 50, 14.0],
+    [12000, 3600, 150, 30.0],
+    [36000, 11400, 300, 65.0],
+    [80000, 34000, 625, 140.0],
+    [138000, 76000, 1150, 260.0],
+  ];
+
+  for (let i = 0; i < smoothRings.length; i++) {
+    const [outerH, innerH, cell, skirt] = smoothRings[i];
+    const geo = buildSmoothTerrainRing(outerH, innerH, cell, skirt, mapId);
+    disposableGeos.push(geo);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.frustumCulled = false;
+    group.add(mesh);
+  }
+
+  // High-detail local 2.2 m / 3.0 m microvoxel ground pads beneath key sites & distant Colorado towns
   const localPads: Array<[number, number, number, number]> = [
     [SITES.jumbo.x, SITES.jumbo.z, 76, 2.2],
     [SITES.sheds.x, SITES.sheds.z, 84, 2.2],
@@ -1109,14 +1396,14 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     [SITES.n10000.x, SITES.n10000.z, 88, 2.2],
     [SITES.southstation.x, SITES.southstation.z, 80, 2.2],
     [SITES.town.x, SITES.town.z, 125, 2.2],
-    [SITES.co_starkville.x, SITES.co_starkville.z, 165, 3.0],
-    [SITES.co_salida.x, SITES.co_salida.z, 165, 3.0],
-    [SITES.co_silverton.x, SITES.co_silverton.z, 165, 3.0],
-    [SITES.co_trinidad.x, SITES.co_trinidad.z, 165, 3.0],
+    [SITES.co_starkville.x, SITES.co_starkville.z, 175, 3.5],
+    [SITES.co_salida.x, SITES.co_salida.z, 175, 3.5],
+    [SITES.co_silverton.x, SITES.co_silverton.z, 175, 3.5],
+    [SITES.co_trinidad.x, SITES.co_trinidad.z, 175, 3.5],
   ];
   for (const [px, pz, half, cell] of localPads) {
-    const padOffset = half >= 150 ? 0.24 : 0.14;
-    const geo = buildVoxelTerrainPatch(px, pz, half, 0, cell, 0.25, 3.0, mapId, padOffset, true);
+    const padOffset = half >= 150 ? 0.16 : 0.12;
+    const geo = buildVoxelTerrainPatch(px, pz, half, 0, cell, 0.25, 6.0, mapId, padOffset, true);
     disposableGeos.push(geo);
     const mesh = new THREE.Mesh(geo, material);
     group.add(mesh);
@@ -1495,309 +1782,386 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   scrubMesh.frustumCulled = false;
   group.add(scrubMesh);
 
-  // ---- Instanced Composite Microvoxel Forest Trees (river_valley only) ----
-  if (isValley) {
-    const baseTreeGeo = buildCompositeTreeGeometry();
-    disposableGeos.push(baseTreeGeo);
+  // ---- Multi-Species Instanced Microvoxel Forest & Woodland Trees (both maps!) ----
+  const treeClearings: Array<[number, number, number]> = [
+    [0, 0, 74],
+    [SITES.jumbo.x, SITES.jumbo.z, 38],
+    [SITES.sheds.x, SITES.sheds.z, 44],
+    [SITES.ranch.x, SITES.ranch.z, 48],
+    [SITES.town.x, SITES.town.z, 126],
+    [SITES.weststop.x, SITES.weststop.z, 52],
+    [SITES.highway4k.x, SITES.highway4k.z, 36],
+    [SITES.northsiding.x, SITES.northsiding.z, 48],
+    [SITES.s10000.x, SITES.s10000.z, 68],
+    [SITES.w10000.x, SITES.w10000.z, 54],
+    [SITES.n10000.x, SITES.n10000.z, 54],
+    [SITES.southstation.x, SITES.southstation.z, 44],
+    [SITES.co_starkville.x, SITES.co_starkville.z, 136],
+    [SITES.co_salida.x, SITES.co_salida.z, 136],
+    [SITES.co_silverton.x, SITES.co_silverton.z, 136],
+    [SITES.co_trinidad.x, SITES.co_trinidad.z, 136],
+    [-120, 4600, 46],
+    [1580, -320, 30],
+    [0, -800, 26],
+    [-325, 155, 34], // Sawmill clearing
+    [-260, 0, 42], // Bridge 1
+    [440, -440, 42], // Bridge 2
+    [0, -286, 34], // Bridge 3
+    [-4772, 4372, 42], // Bridge 4
+  ];
 
-    const treeCount = 9000;
-    const tOffsets = new Float32Array(treeCount * 3);
-    const tScales = new Float32Array(treeCount * 3);
-    const tTints = new Float32Array(treeCount * 3);
-    const tYaws = new Float32Array(treeCount);
-    const tSeeds = new Float32Array(treeCount * 2);
+  const treeZones: Array<[number, number, number, number, number]> = isValley
+    ? [
+        [-260, 0, 42, 600, 0.05], // West river corridor near GZ
+        [440, -440, 40, 620, 0.05], // East Pine Creek corridor
+        [-4772, 4372, 42, 680, 0.04], // West Timber Creek corridor
+        [0, 0, 82, 1600, 0.14], // Dense inner forest & blowdown showcase zone
+        [SITES.town.x, SITES.town.z, 126, 860, 0.05], // Town woodland belt
+        [SITES.ranch.x, SITES.ranch.z, 48, 650, 0.03], // Ranch groves
+        [SITES.weststop.x, SITES.weststop.z, 54, 620, 0.03], // West Stop pines
+        [SITES.northsiding.x, SITES.northsiding.z, 50, 620, 0.03], // North Siding pines
+        [SITES.s10000.x, SITES.s10000.z, 70, 720, 0.03], // S-10000 pine belt
+        [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1400, 0.05],
+        [SITES.co_salida.x, SITES.co_salida.z, 138, 1400, 0.05],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1400, 0.05],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1400, 0.05],
+        [0, 0, 1600, 6800, 0.16], // Broad mid-valley timberland
+        [0, 0, 6800, 26000, 0.19], // Outer valley & mountain timber slopes
+      ]
+    : [
+        [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1250, 0.18], // Front Range town groves
+        [SITES.co_salida.x, SITES.co_salida.z, 138, 1250, 0.18],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1250, 0.18],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1250, 0.18],
+        [SITES.town.x, SITES.town.z, 126, 620, 0.06], // Engle Junction cottonwoods
+        [SITES.ranch.x, SITES.ranch.z, 48, 520, 0.05], // Ranch cottonwoods & mesquite
+        [SITES.weststop.x, SITES.weststop.z, 54, 480, 0.04],
+        [0, 0, 220, 4200, 0.06], // Sparse desert juniper/pinyon scatter
+        [0, 0, 4200, 14500, 0.07], // Foothill pinyon & ponderosa belt
+      ];
 
-    const treeClearings: Array<[number, number, number]> = [
-      [0, 0, 74],
-      [SITES.jumbo.x, SITES.jumbo.z, 38],
-      [SITES.sheds.x, SITES.sheds.z, 44],
-      [SITES.ranch.x, SITES.ranch.z, 46],
-      [SITES.town.x, SITES.town.z, 114],
-      [SITES.weststop.x, SITES.weststop.z, 48],
-      [SITES.highway4k.x, SITES.highway4k.z, 36],
-      [SITES.northsiding.x, SITES.northsiding.z, 48],
-      [SITES.s10000.x, SITES.s10000.z, 68],
-      [SITES.w10000.x, SITES.w10000.z, 54],
-      [SITES.n10000.x, SITES.n10000.z, 54],
-      [SITES.southstation.x, SITES.southstation.z, 44],
-      [SITES.co_starkville.x, SITES.co_starkville.z, 130],
-      [SITES.co_salida.x, SITES.co_salida.z, 130],
-      [SITES.co_silverton.x, SITES.co_silverton.z, 130],
-      [SITES.co_trinidad.x, SITES.co_trinidad.z, 130],
-      [-120, 4600, 46],
-      [1580, -320, 30],
-      [0, -800, 26],
-      [-325, 155, 34], // Sawmill clearing
-      [-260, 0, 42], // Bridge 1
-      [440, -440, 42], // Bridge 2
-      [0, -286, 34], // Bridge 3
-      [-4772, 4372, 42], // Bridge 4
-    ];
+  const totalTreeTarget = isValley ? 21000 : 6400;
+  const archetypeBuckets: Record<
+    TreeArchetype,
+    {
+      offsets: number[];
+      scales: number[];
+      tints: number[];
+      yaws: number[];
+      seeds: number[];
+    }
+  > = {
+    spruce: { offsets: [], scales: [], tints: [], yaws: [], seeds: [] },
+    ponderosa: { offsets: [], scales: [], tints: [], yaws: [], seeds: [] },
+    aspen: { offsets: [], scales: [], tints: [], yaws: [], seeds: [] },
+    juniper: { offsets: [], scales: [], tints: [], yaws: [], seeds: [] },
+  };
 
-    const treeZones: Array<[number, number, number, number, number]> = [
-      [-260, 0, 42, 520, 0.05], // West river corridor near GZ
-      [440, -440, 40, 520, 0.05], // East Pine Creek corridor
-      [-4772, 4372, 42, 620, 0.04], // West Timber Creek corridor
-      [0, 0, 85, 1600, 0.14], // Dense inner forest & blowdown showcase zone
-      [SITES.town.x, SITES.town.z, 114, 720, 0.05], // Town woodland belt
-      [SITES.ranch.x, SITES.ranch.z, 46, 600, 0.03], // Ranch groves
-      [SITES.weststop.x, SITES.weststop.z, 50, 580, 0.03], // West Stop pines
-      [SITES.northsiding.x, SITES.northsiding.z, 50, 580, 0.03], // North Siding pines
-      [SITES.s10000.x, SITES.s10000.z, 70, 680, 0.03], // S-10000 pine belt
-      [SITES.co_starkville.x, SITES.co_starkville.z, 140, 1200, 0.04],
-      [SITES.co_salida.x, SITES.co_salida.z, 140, 1200, 0.04],
-      [SITES.co_silverton.x, SITES.co_silverton.z, 140, 1200, 0.04],
-      [SITES.co_trinidad.x, SITES.co_trinidad.z, 140, 1200, 0.04],
-      [0, 0, 1600, 6200, 0.18], // Broad mid-valley timberland
-      [0, 0, 6200, 24000, 0.21], // Outer valley & mountain timber slopes
-    ];
+  const palSpruce = [0x2a4828, 0x243f23, 0x31522d, 0x2c4b30];
+  const palPonderosa = [0x35582e, 0x3f6434, 0x2e4e28, 0x476c3a];
+  const palAspen = [0x6e8537, 0x899a3e, 0x5d7835, 0xa2a442, 0x526e34];
+  const palJuniper = [0x4c5d3b, 0x405033, 0x586944, 0x626b46];
 
-    const palTree = [0x33532d, 0x2c4827, 0x3b5e32, 0x456638, 0x274023, 0x365934];
-    const tRand = mulberry32(45071999);
-    let tPlaced = 0;
-    let tGuard = 0;
+  const tRand = mulberry32(isValley ? 45071999 : 45071998);
+  let tPlaced = 0;
+  let tGuard = 0;
 
-    while (tPlaced < treeCount && tGuard < treeCount * 8) {
-      tGuard++;
-      const pick = tRand();
-      let acc = 0;
-      let zone = treeZones[0];
-      for (const zc of treeZones) {
-        acc += zc[4];
-        if (pick <= acc) {
-          zone = zc;
-          break;
-        }
+  while (tPlaced < totalTreeTarget && tGuard < totalTreeTarget * 9) {
+    tGuard++;
+    const pick = tRand();
+    let acc = 0;
+    let zone = treeZones[0];
+    for (const zc of treeZones) {
+      acc += zc[4];
+      if (pick <= acc) {
+        zone = zc;
+        break;
       }
-      const ang = tRand() * Math.PI * 2;
-      const rad = zone[2] + Math.sqrt(tRand()) * (zone[3] - zone[2]);
-      const x = zone[0] + Math.cos(ang) * rad;
-      const z = zone[1] + Math.sin(ang) * rad;
+    }
+    const ang = tRand() * Math.PI * 2;
+    const rad = zone[2] + Math.sqrt(tRand()) * (zone[3] - zone[2]);
+    const x = zone[0] + Math.cos(ang) * rad;
+    const z = zone[1] + Math.sin(ang) * rad;
 
-      if (getRoadMask(x, z) > 0.12 || getHighwayMask(x, z) > 0.12) continue;
-      if (getRiverMask(x, z, mapId) > 0.03) continue;
+    if (getRoadMask(x, z) > 0.12 || getHighwayMask(x, z) > 0.12) continue;
+    if (isValley && getRiverMask(x, z, mapId) > 0.03) continue;
 
-      let blocked = false;
-      for (let i = 0; i < treeClearings.length; i++) {
-        const [cx, cz, cr] = treeClearings[i];
-        if (Math.hypot(x - cx, z - cz) < cr) {
-          blocked = true;
-          break;
-        }
+    let blocked = false;
+    for (let i = 0; i < treeClearings.length; i++) {
+      const [cx, cz, cr] = treeClearings[i];
+      if (Math.hypot(x - cx, z - cz) < cr) {
+        blocked = true;
+        break;
       }
-      if (blocked) continue;
+    }
+    if (blocked) continue;
 
-      const y = getContinuousTerrainHeight(x, z, mapId) - 0.15;
-      if (y < WATER_Y + 0.35 || y > 480) continue;
+    const y = getContinuousTerrainHeight(x, z, mapId) - 0.15;
+    if (y < WATER_Y + 0.35 || y > 540) continue;
 
-      const outerBoost = Math.hypot(x, z) > 1600 ? 1.12 : 1.0;
-      const h = (7.5 + tRand() * 13.5) * outerBoost;
-      const w = h * (0.46 + tRand() * 0.26);
-      tOffsets[tPlaced * 3] = x;
-      tOffsets[tPlaced * 3 + 1] = y;
-      tOffsets[tPlaced * 3 + 2] = z;
-      tScales[tPlaced * 3] = w;
-      tScales[tPlaced * 3 + 1] = h;
-      tScales[tPlaced * 3 + 2] = w;
+    // Pick species realistically by elevation & moisture
+    const nearWater = isValley && Math.abs(x - getMainRiverX(z)) < 320;
+    const nearCoTown = Math.abs(z) > 12500;
+    const spRoll = tRand();
+    let species: TreeArchetype;
+    let pal: number[];
+    let h: number;
+    let wRatio: number;
 
-      _tmpCol.setHex(palTree[Math.floor(tRand() * palTree.length)]);
-      tTints[tPlaced * 3] = _tmpCol.r * 1.45;
-      tTints[tPlaced * 3 + 1] = _tmpCol.g * 1.45;
-      tTints[tPlaced * 3 + 2] = _tmpCol.b * 1.45;
-      tYaws[tPlaced] = tRand() * Math.PI * 2;
-      tSeeds[tPlaced * 2] = tRand();
-      tSeeds[tPlaced * 2 + 1] = tRand();
-      tPlaced++;
+    if (isValley) {
+      if (y > 95) {
+        species = spRoll < 0.60 ? 'spruce' : spRoll < 0.88 ? 'ponderosa' : 'juniper';
+      } else if (nearWater || nearCoTown) {
+        species = spRoll < 0.42 ? 'aspen' : spRoll < 0.72 ? 'ponderosa' : 'spruce';
+      } else {
+        species =
+          spRoll < 0.34
+            ? 'spruce'
+            : spRoll < 0.66
+              ? 'ponderosa'
+              : spRoll < 0.86
+                ? 'aspen'
+                : 'juniper';
+      }
+    } else {
+      if (nearCoTown) {
+        species = spRoll < 0.38 ? 'ponderosa' : spRoll < 0.72 ? 'aspen' : spRoll < 0.88 ? 'spruce' : 'juniper';
+      } else if (y > 90) {
+        species = spRoll < 0.48 ? 'ponderosa' : spRoll < 0.82 ? 'juniper' : 'spruce';
+      } else {
+        species = spRoll < 0.74 ? 'juniper' : 'aspen';
+      }
     }
 
+    if (species === 'spruce') {
+      pal = palSpruce;
+      h = (9.0 + tRand() * 14.5) * (Math.hypot(x, z) > 1600 ? 1.12 : 1.0);
+      wRatio = 0.40 + tRand() * 0.16;
+    } else if (species === 'ponderosa') {
+      pal = palPonderosa;
+      h = (10.5 + tRand() * 15.0) * (Math.hypot(x, z) > 1600 ? 1.12 : 1.0);
+      wRatio = 0.48 + tRand() * 0.22;
+    } else if (species === 'aspen') {
+      pal = palAspen;
+      h = 7.2 + tRand() * 10.5;
+      wRatio = 0.56 + tRand() * 0.26;
+    } else {
+      pal = palJuniper;
+      h = 4.2 + tRand() * 5.2;
+      wRatio = 0.78 + tRand() * 0.32;
+    }
+
+    const w = h * wRatio;
+    const bucket = archetypeBuckets[species];
+    bucket.offsets.push(x, y, z);
+    bucket.scales.push(w, h, w);
+    _tmpCol.setHex(pal[Math.floor(tRand() * pal.length)]);
+    bucket.tints.push(_tmpCol.r * 1.48, _tmpCol.g * 1.48, _tmpCol.b * 1.48);
+    bucket.yaws.push(tRand() * Math.PI * 2);
+    bucket.seeds.push(tRand(), tRand());
+    tPlaced++;
+  }
+
+  const treeMat = new THREE.ShaderMaterial({
+    uniforms: scrubUniforms,
+    vertexShader: /* glsl */ `
+      attribute vec3 color;
+      attribute float aPart;
+      attribute vec3 aOffset;
+      attribute vec3 aScale;
+      attribute vec3 aTint;
+      attribute float aYaw;
+      attribute vec2 aSeed;
+      uniform float uWallTime;
+      uniform float uShockRadius;
+      uniform float uScorchRadius;
+      uniform float uBlowdownRadius;
+      uniform float uDamageRadius;
+      uniform float uGustRadius;
+      uniform float uFireballRadius;
+      uniform float uThermalDose;
+      varying vec3 vColor;
+      varying vec3 vEmissive;
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
+      varying float vDist;
+
+      void main() {
+        float dCam = length(aOffset.xz - cameraPosition.xz);
+        if (dCam > 28000.0) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float rGZ = length(aOffset.xz);
+        float vaporized = step(rGZ, uFireballRadius * 1.08 + 5.0) * step(1.0, uFireballRadius);
+        float isFoliage = step(0.5, aPart);
+
+        float passed = smoothstep(rGZ - 8.0, rGZ + 30.0, uShockRadius);
+        float blastFront = smoothstep(rGZ - 10.0, rGZ + 14.0, uShockRadius) *
+                           (1.0 - smoothstep(rGZ + 14.0, rGZ + 240.0, uShockRadius));
+
+        float snapMask = 1.0 - smoothstep(
+          uBlowdownRadius * (0.65 + aSeed.x * 0.44),
+          uBlowdownRadius * (1.20 + aSeed.x * 0.36),
+          rGZ
+        );
+        float heavyMask = 1.0 - smoothstep(
+          uDamageRadius * (0.70 + aSeed.y * 0.36),
+          uDamageRadius * (1.38 + aSeed.y * 0.38),
+          rGZ
+        );
+        float gustMask = 1.0 - smoothstep(uGustRadius * 0.48, uGustRadius * 1.28, rGZ);
+
+        // Supersonic blast wind strips & shears needles/leaves downwind
+        float stripAmt = passed * isFoliage * clamp(snapMask * 0.90 + heavyMask * 0.62 + gustMask * 0.18, 0.0, 0.92);
+        vec3 localP = position * aScale * (1.0 - vaporized);
+        if (isFoliage > 0.5) {
+          localP.xz *= (1.0 - stripAmt * (0.72 + 0.22 * aSeed.y));
+          localP.y = mix(localP.y, position.y * aScale.y * 0.84, stripAmt * 0.40);
+        }
+
+        // Rotate around Y
+        float cs = cos(aYaw);
+        float sn = sin(aYaw);
+        vec3 pr = vec3(localP.x * cs - localP.z * sn, localP.y, localP.x * sn + localP.z * cs);
+        vec3 nr = vec3(normal.x * cs - normal.z * sn, normal.y, normal.x * sn + normal.z * cs);
+
+        // Subtle ambient valley wind sway before shock arrival
+        float ambientBreeze = sin(uWallTime * 1.35 + aOffset.x * 0.025 + aSeed.x * 6.283) * 0.022 * (1.0 - passed * 0.8);
+        pr.x += ambientBreeze * pr.y;
+
+        // Radial blast direction with natural terrain scatter
+        vec2 outDir = rGZ > 0.1 ? aOffset.xz / rGZ : vec2(1.0, 0.0);
+        float scatter = (aSeed.y - 0.5) * 0.34 * (0.3 + 0.7 * snapMask);
+        float csS = cos(scatter);
+        float snS = sin(scatter);
+        vec2 blastDir = vec2(outDir.x * csS - outDir.y * snS, outDir.x * snS + outDir.y * csS);
+
+        // Dynamic shock-front whip + stump-hinge blowdown snap + persistent wind lean
+        float fallAngle =
+          snapMask * (1.44 + aSeed.x * 0.08) +
+          (1.0 - snapMask) * heavyMask * (0.52 + aSeed.x * 0.62) +
+          (1.0 - heavyMask) * gustMask * (0.12 + aSeed.y * 0.22);
+        float whipPhase = clamp((uShockRadius - rGZ) * 0.072, 0.0, 6.28318);
+        float whip = blastFront * (0.20 + 0.42 * max(heavyMask, gustMask)) * sin(whipPhase + aSeed.x * 2.2);
+        float theta = clamp(passed * fallAngle + whip * (1.0 - snapMask * 0.55), 0.0, 1.52);
+
+        float hingeY = (0.12 + aSeed.x * 0.11) * aScale.y;
+        if (pr.y > hingeY && theta > 0.001) {
+          float dy = pr.y - hingeY;
+          float radXZ = dot(pr.xz, blastDir);
+          vec2 perpDir = vec2(-blastDir.y, blastDir.x);
+          float perpXZ = dot(pr.xz, perpDir);
+          float csT = cos(theta);
+          float snT = sin(theta);
+          float newRad = radXZ * csT + dy * snT;
+          float newY = max(0.08, hingeY + dy * csT - radXZ * snT);
+          pr.xz = blastDir * newRad + perpDir * perpXZ;
+          pr.y = newY;
+
+          // Transient downwind crown shear during shock wave passage
+          pr.xz += blastDir * (blastFront * isFoliage * max(heavyMask, snapMask) * aScale.y * 0.25);
+
+          float nRad = dot(nr.xz, blastDir);
+          float nPerp = dot(nr.xz, perpDir);
+          nr = vec3(
+            blastDir.x * (nRad * csT + nr.y * snT) + perpDir.x * nPerp,
+            nr.y * csT - nRad * snT,
+            blastDir.y * (nRad * csT + nr.y * snT) + perpDir.y * nPerp
+          );
+        }
+
+        vec3 wp = aOffset + pr;
+        // Directional thermal charring & pre-shock canopy pyrolysis
+        float gzFacing = clamp(dot(normalize(nr.xz + vec2(0.0001)), -outDir) * 0.65 + 0.35, 0.0, 1.0);
+        float scorch = (1.0 - smoothstep(uScorchRadius * 0.28, uScorchRadius * 1.48, rGZ)) * uThermalDose;
+        float fireZone = (1.0 - smoothstep(uScorchRadius * 0.18, uScorchRadius * 0.94, rGZ)) * uThermalDose;
+        vec3 baseCol = color * mix(vec3(1.0), aTint, isFoliage);
+        vec3 charCol = mix(vec3(0.11, 0.085, 0.065), vec3(0.055, 0.048, 0.045), isFoliage);
+        vColor = mix(
+          baseCol,
+          charCol,
+          clamp(scorch * (0.55 + 0.45 * isFoliage) * (0.45 + 0.55 * gzFacing), 0.0, 0.94)
+        );
+
+        float flicker = 0.78 + 0.22 * sin(uWallTime * 11.0 + aSeed.x * 37.0 + aSeed.y * 19.0);
+        float preShockFire =
+          fireZone * isFoliage * (1.0 - passed * 0.88) * (0.45 + 0.55 * gzFacing) * flicker;
+        float postShockEmber =
+          fireZone *
+          (0.22 + 0.35 * (1.0 - isFoliage)) *
+          passed *
+          (1.0 - smoothstep(uScorchRadius * 0.65, uScorchRadius * 1.15, rGZ));
+        vEmissive =
+          vec3(1.25, 0.46, 0.08) * preShockFire * 1.35 +
+          vec3(0.75, 0.18, 0.03) * postShockEmber * 0.55;
+
+        vNormal = normalize(nr);
+        vWorldPos = wp;
+        vec4 mv = viewMatrix * vec4(wp, 1.0);
+        vDist = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uFireballPos;
+      uniform vec3 uFireballColor;
+      uniform float uFlashIntensity;
+      uniform float uDawnProgress;
+      uniform vec3 uFogHorizonWest;
+      uniform vec3 uFogHorizonEast;
+      varying vec3 vColor;
+      varying vec3 vEmissive;
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
+      varying float vDist;
+
+      void main() {
+        vec3 N = normalize(vNormal);
+        vec3 amb = mix(vec3(0.07, 0.08, 0.07), vec3(0.14, 0.20, 0.28), N.y * 0.5 + 0.5) * 1.35;
+        vec3 dawnDir = normalize(vec3(0.92, 0.26, -0.28));
+        vec3 light = amb + vec3(0.98, 0.62, 0.40) * max(0.0, dot(N, dawnDir)) * mix(0.30, 0.56, uDawnProgress);
+
+        if (uFlashIntensity > 0.001) {
+          vec3 toB = uFireballPos - vWorldPos;
+          float dB = length(toB);
+          float ndl = clamp(dot(N, toB / max(dB, 0.001)) * 0.85 + 0.2, 0.0, 1.0);
+          float atten = 1.0 / (1.0 + pow(max(0.0001, dB) / 6400.0, 1.40));
+          light += uFireballColor * uFlashIntensity * ndl * atten * 3.8;
+        }
+
+        vec3 col = vColor * light + vEmissive;
+        vec3 viewDir = normalize(vWorldPos - cameraPosition);
+        vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
+        float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48)), 0.0, 0.90);
+        gl_FragColor = vec4(mix(col, fogCol, fogAmt), 1.0);
+      }
+    `,
+  });
+  disposableMats.push(treeMat);
+
+  for (const species of ['spruce', 'ponderosa', 'aspen', 'juniper'] as TreeArchetype[]) {
+    const bucket = archetypeBuckets[species];
+    const count = bucket.yaws.length;
+    if (count === 0) continue;
+
+    const baseGeo = buildTreeArchetypeGeometry(species);
+    disposableGeos.push(baseGeo);
+
     const treeInstGeo = new THREE.InstancedBufferGeometry();
-    treeInstGeo.index = baseTreeGeo.index;
-    treeInstGeo.attributes.position = baseTreeGeo.attributes.position;
-    treeInstGeo.attributes.normal = baseTreeGeo.attributes.normal;
-    treeInstGeo.attributes.color = baseTreeGeo.attributes.color;
-    treeInstGeo.attributes.aPart = baseTreeGeo.attributes.aPart;
-    treeInstGeo.setAttribute('aOffset', new THREE.InstancedBufferAttribute(tOffsets, 3));
-    treeInstGeo.setAttribute('aScale', new THREE.InstancedBufferAttribute(tScales, 3));
-    treeInstGeo.setAttribute('aTint', new THREE.InstancedBufferAttribute(tTints, 3));
-    treeInstGeo.setAttribute('aYaw', new THREE.InstancedBufferAttribute(tYaws, 1));
-    treeInstGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(tSeeds, 2));
-    treeInstGeo.instanceCount = tPlaced;
+    treeInstGeo.index = baseGeo.index;
+    treeInstGeo.attributes.position = baseGeo.attributes.position;
+    treeInstGeo.attributes.normal = baseGeo.attributes.normal;
+    treeInstGeo.attributes.color = baseGeo.attributes.color;
+    treeInstGeo.attributes.aPart = baseGeo.attributes.aPart;
+    treeInstGeo.setAttribute('aOffset', new THREE.InstancedBufferAttribute(new Float32Array(bucket.offsets), 3));
+    treeInstGeo.setAttribute('aScale', new THREE.InstancedBufferAttribute(new Float32Array(bucket.scales), 3));
+    treeInstGeo.setAttribute('aTint', new THREE.InstancedBufferAttribute(new Float32Array(bucket.tints), 3));
+    treeInstGeo.setAttribute('aYaw', new THREE.InstancedBufferAttribute(new Float32Array(bucket.yaws), 1));
+    treeInstGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array(bucket.seeds), 2));
+    treeInstGeo.instanceCount = count;
     treeInstGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 20, 0), 98000);
     disposableGeos.push(treeInstGeo);
-
-    const treeMat = new THREE.ShaderMaterial({
-      uniforms: scrubUniforms,
-      vertexShader: /* glsl */ `
-        attribute vec3 color;
-        attribute float aPart;
-        attribute vec3 aOffset;
-        attribute vec3 aScale;
-        attribute vec3 aTint;
-        attribute float aYaw;
-        attribute vec2 aSeed;
-        uniform float uWallTime;
-        uniform float uShockRadius;
-        uniform float uScorchRadius;
-        uniform float uBlowdownRadius;
-        uniform float uDamageRadius;
-        uniform float uGustRadius;
-        uniform float uFireballRadius;
-        uniform float uThermalDose;
-        varying vec3 vColor;
-        varying vec3 vEmissive;
-        varying vec3 vNormal;
-        varying vec3 vWorldPos;
-        varying float vDist;
-
-        void main() {
-          float dCam = length(aOffset.xz - cameraPosition.xz);
-          if (dCam > 19000.0) {
-            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-            return;
-          }
-          float rGZ = length(aOffset.xz);
-          float vaporized = step(rGZ, uFireballRadius * 1.08 + 5.0) * step(1.0, uFireballRadius);
-          float isFoliage = step(0.5, aPart);
-
-          float passed = smoothstep(rGZ - 8.0, rGZ + 30.0, uShockRadius);
-          float blastFront = smoothstep(rGZ - 10.0, rGZ + 14.0, uShockRadius) *
-                             (1.0 - smoothstep(rGZ + 14.0, rGZ + 210.0, uShockRadius));
-
-          float snapMask = 1.0 - smoothstep(
-            uBlowdownRadius * (0.68 + aSeed.x * 0.42),
-            uBlowdownRadius * (1.18 + aSeed.x * 0.35),
-            rGZ
-          );
-          float heavyMask = 1.0 - smoothstep(
-            uDamageRadius * (0.72 + aSeed.y * 0.35),
-            uDamageRadius * (1.35 + aSeed.y * 0.35),
-            rGZ
-          );
-          float gustMask = 1.0 - smoothstep(uGustRadius * 0.50, uGustRadius * 1.25, rGZ);
-
-          // Supersonic blast wind strips & shears needles downwind
-          float stripAmt = passed * isFoliage * clamp(snapMask * 0.88 + heavyMask * 0.54, 0.0, 0.90);
-          vec3 localP = position * aScale * (1.0 - vaporized);
-          if (isFoliage > 0.5) {
-            localP.xz *= (1.0 - stripAmt * (0.68 + 0.24 * aSeed.y));
-            localP.y = mix(localP.y, position.y * aScale.y * 0.88, stripAmt * 0.35);
-          }
-
-          // Rotate around Y
-          float cs = cos(aYaw);
-          float sn = sin(aYaw);
-          vec3 pr = vec3(localP.x * cs - localP.z * sn, localP.y, localP.x * sn + localP.z * cs);
-          vec3 nr = vec3(normal.x * cs - normal.z * sn, normal.y, normal.x * sn + normal.z * cs);
-
-          // Radial blast direction with subtle natural scatter
-          vec2 outDir = rGZ > 0.1 ? aOffset.xz / rGZ : vec2(1.0, 0.0);
-          float scatter = (aSeed.y - 0.5) * 0.30 * (0.3 + 0.7 * snapMask);
-          float csS = cos(scatter);
-          float snS = sin(scatter);
-          vec2 blastDir = vec2(outDir.x * csS - outDir.y * snS, outDir.x * snS + outDir.y * csS);
-
-          // Dynamic shock-front whip + rigid stump-hinge blowdown snap
-          float fallAngle =
-            snapMask * (1.42 + aSeed.x * 0.08) +
-            (1.0 - snapMask) * heavyMask * (0.42 + aSeed.x * 0.58) +
-            (1.0 - heavyMask) * gustMask * (0.06 + aSeed.y * 0.16);
-          float whipPhase = clamp((uShockRadius - rGZ) * 0.075, 0.0, 6.28318);
-          float whip = blastFront * (0.18 + 0.38 * max(heavyMask, gustMask)) * sin(whipPhase + aSeed.x * 2.2);
-          float theta = clamp(passed * fallAngle + whip * (1.0 - snapMask * 0.55), 0.0, 1.51);
-
-          float hingeY = (0.13 + aSeed.x * 0.09) * aScale.y;
-          if (pr.y > hingeY && theta > 0.001) {
-            float dy = pr.y - hingeY;
-            float radXZ = dot(pr.xz, blastDir);
-            vec2 perpDir = vec2(-blastDir.y, blastDir.x);
-            float perpXZ = dot(pr.xz, perpDir);
-            float csT = cos(theta);
-            float snT = sin(theta);
-            float newRad = radXZ * csT + dy * snT;
-            float newY = max(0.08, hingeY + dy * csT - radXZ * snT);
-            pr.xz = blastDir * newRad + perpDir * perpXZ;
-            pr.y = newY;
-
-            // Transient downwind shear during shock wave passage
-            pr.xz += blastDir * (blastFront * isFoliage * max(heavyMask, snapMask) * aScale.y * 0.22);
-
-            float nRad = dot(nr.xz, blastDir);
-            float nPerp = dot(nr.xz, perpDir);
-            nr = vec3(
-              blastDir.x * (nRad * csT + nr.y * snT) + perpDir.x * nPerp,
-              nr.y * csT - nRad * snT,
-              blastDir.y * (nRad * csT + nr.y * snT) + perpDir.y * nPerp
-            );
-          }
-
-          vec3 wp = aOffset + pr;
-          // Directional thermal charring & pre-shock canopy pyrolysis (snuffed out by blast wind)
-          float gzFacing = clamp(dot(normalize(nr.xz + vec2(0.0001)), -outDir) * 0.65 + 0.35, 0.0, 1.0);
-          float scorch = (1.0 - smoothstep(uScorchRadius * 0.28, uScorchRadius * 1.45, rGZ)) * uThermalDose;
-          float fireZone = (1.0 - smoothstep(uScorchRadius * 0.18, uScorchRadius * 0.92, rGZ)) * uThermalDose;
-          vec3 baseCol = color * mix(vec3(1.0), aTint, isFoliage);
-          vec3 charCol = mix(vec3(0.11, 0.085, 0.065), vec3(0.055, 0.048, 0.045), isFoliage);
-          vColor = mix(
-            baseCol,
-            charCol,
-            clamp(scorch * (0.55 + 0.45 * isFoliage) * (0.45 + 0.55 * gzFacing), 0.0, 0.94)
-          );
-
-          float flicker = 0.78 + 0.22 * sin(uWallTime * 11.0 + aSeed.x * 37.0 + aSeed.y * 19.0);
-          float preShockFire =
-            fireZone * isFoliage * (1.0 - passed * 0.88) * (0.45 + 0.55 * gzFacing) * flicker;
-          float postShockEmber =
-            fireZone *
-            (0.22 + 0.35 * (1.0 - isFoliage)) *
-            passed *
-            (1.0 - smoothstep(uScorchRadius * 0.65, uScorchRadius * 1.15, rGZ));
-          vEmissive =
-            vec3(1.25, 0.46, 0.08) * preShockFire * 1.35 +
-            vec3(0.75, 0.18, 0.03) * postShockEmber * 0.55;
-
-          vNormal = normalize(nr);
-          vWorldPos = wp;
-          vec4 mv = viewMatrix * vec4(wp, 1.0);
-          vDist = -mv.z;
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uFireballPos;
-        uniform vec3 uFireballColor;
-        uniform float uFlashIntensity;
-        uniform float uDawnProgress;
-        uniform vec3 uFogHorizonWest;
-        uniform vec3 uFogHorizonEast;
-        varying vec3 vColor;
-        varying vec3 vEmissive;
-        varying vec3 vNormal;
-        varying vec3 vWorldPos;
-        varying float vDist;
-
-        void main() {
-          vec3 N = normalize(vNormal);
-          vec3 amb = mix(vec3(0.07, 0.08, 0.07), vec3(0.14, 0.20, 0.28), N.y * 0.5 + 0.5) * 1.35;
-          vec3 dawnDir = normalize(vec3(0.92, 0.26, -0.28));
-          vec3 light = amb + vec3(0.98, 0.62, 0.40) * max(0.0, dot(N, dawnDir)) * mix(0.30, 0.56, uDawnProgress);
-
-          if (uFlashIntensity > 0.001) {
-            vec3 toB = uFireballPos - vWorldPos;
-            float dB = length(toB);
-            float ndl = clamp(dot(N, toB / max(dB, 0.001)) * 0.85 + 0.2, 0.0, 1.0);
-            float atten = 1.0 / (1.0 + pow(max(0.0001, dB) / 6400.0, 1.40));
-            light += uFireballColor * uFlashIntensity * ndl * atten * 3.8;
-          }
-
-          vec3 col = vColor * light + vEmissive;
-          vec3 viewDir = normalize(vWorldPos - cameraPosition);
-          vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
-          float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 78000.0, 1.48)), 0.0, 0.90);
-          gl_FragColor = vec4(mix(col, fogCol, fogAmt), 1.0);
-        }
-      `,
-    });
-    disposableMats.push(treeMat);
 
     const treeMesh = new THREE.Mesh(treeInstGeo, treeMat);
     treeMesh.frustumCulled = false;
