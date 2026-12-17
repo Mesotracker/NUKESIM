@@ -119,8 +119,8 @@ export function createEnvironmentSystem(mapId: MapId = 'desert'): EnvironmentSys
     uVioletGlow: { value: 0 },
   };
 
-  // Large 180 km radius dome so even 50 Mt clouds and high-altitude cameras remain enclosed
-  const skyGeo = new THREE.SphereGeometry(180000, 48, 32);
+  // Large 280 km radius dome so even 61 km tall / 84 km wide 50 Mt clouds remain enclosed
+  const skyGeo = new THREE.SphereGeometry(280000, 48, 32);
   const skyMat = new THREE.ShaderMaterial({
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,

@@ -8,7 +8,7 @@ export const AMBIENT_DENSITY_KG_M3 = 1.03;
 export const SOUND_SPEED_M_S = 343.5; // ~19°C humid pre-dawn air
 
 export const TIME_MIN = -10.0;
-export const TIME_MAX = 180.0;
+export const TIME_MAX = 600.0;
 
 export type MapId = 'desert' | 'river_valley';
 
@@ -235,9 +235,11 @@ export interface BlastState {
   stemRadiusBase: number;
   stemRadiusWaist: number;
   stemTopY: number;
-  stemFactor: number; // 0 = pure dome, 1 = full rising stem + mushroom
+  stemFactor: number; // 0 = pure dome / non-mushroom plume, 1 = full rising stem + mushroom
   torusMorph: number; // 0 = hemisphere dome, 1 = rolling torus
   anvilFactor: number; // 0 = round dome, 1 = flattened tropopause anvil
+  mushroomFactor: number; // 0 for sub-0.25 kt bursts (no mushroom cloud), 1 for >= 0.65 kt
+  pileusFactor: number; // 0..1 high-altitude condensation ice-cap dome
   vortexAngle: number; // accumulated poloidal rotation
   stemRise: number; // accumulated vertical suction offset
 
@@ -292,6 +294,8 @@ const ZERO_STATE: BlastState = {
   stemFactor: 0,
   torusMorph: 0,
   anvilFactor: 0,
+  mushroomFactor: 0,
+  pileusFactor: 0,
   vortexAngle: 0,
   stemRise: 0,
   temperatureK: 292,
@@ -320,6 +324,38 @@ const ZERO_STATE: BlastState = {
   trinititeHeat: 0,
   thermalDose: 0,
 };
+
+// Empirical Glasstone-Dolan stabilized plume top height (m) & cap radius (m)
+const PLUME_KNOTS: Array<{ w: number; topM: number; capR: number }> = [
+  { w: 0.005, topM: 220, capR: 48 },
+  { w: 0.02, topM: 390, capR: 82 },
+  { w: 0.25, topM: 1850, capR: 380 },
+  { w: 1.0, topM: 3800, capR: 780 },
+  { w: 15.0, topM: 10800, capR: 2100 },
+  { w: 21.0, topM: 12200, capR: 2400 },
+  { w: 500.0, topM: 22800, capR: 6400 },
+  { w: 15000.0, topM: 38500, capR: 24000 },
+  { w: 50000.0, topM: 61000, capR: 42000 },
+];
+
+function getStabilizedPlumeMetrics(yieldKt: number): { topM: number; capR: number } {
+  const w = clamp(yieldKt, 0.005, 100000);
+  if (w <= PLUME_KNOTS[0].w) return { topM: PLUME_KNOTS[0].topM, capR: PLUME_KNOTS[0].capR };
+  for (let i = 0; i < PLUME_KNOTS.length - 1; i++) {
+    const a = PLUME_KNOTS[i];
+    const b = PLUME_KNOTS[i + 1];
+    if (w <= b.w) {
+      const u = (Math.log(w) - Math.log(a.w)) / (Math.log(b.w) - Math.log(a.w));
+      return {
+        topM: lerp(a.topM, b.topM, u),
+        capR: lerp(a.capR, b.capR, u),
+      };
+    }
+  }
+  const last = PLUME_KNOTS[PLUME_KNOTS.length - 1];
+  const scale = Math.pow(w / last.w, 0.28);
+  return { topM: last.topM * scale, capR: last.capR * scale };
+}
 
 export function evaluateBlastState(tRaw: number, yieldKt = YIELD_KT): BlastState {
   const t = clamp(tRaw, TIME_MIN, TIME_MAX);
@@ -398,38 +434,65 @@ export function evaluateBlastState(tRaw: number, yieldKt = YIELD_KT): BlastState
   const violetGlow =
     smoothstep(0.5, 2.8, tEff) * (1.0 - smoothstep(14.0, 42.0, tEff)) * 0.78;
 
-  // Buoyant ascent & mushroom cloud growth scaled to yield
+  // Buoyant ascent & plume / mushroom cloud growth calibrated to Glasstone-Dolan
+  // Yields under 0.25 kt produce a turbulent rising smoke & dust plume rather than a mushroom cloud.
+  const mushroomFactor = w < 0.25 ? 0.0 : smoothstep(0.25, 0.65, w);
+  const plume = getStabilizedPlumeMetrics(w);
+
   const tRiseStart = 0.18 * Math.min(2.5, thermalTimeScale);
   const tRise = Math.max(0, t - tRiseStart);
-  const riseTau = 78.0 * clamp(Math.pow(w / YIELD_KT, 0.12), 0.55, 1.45);
-  const buoyantLift =
-    12900 * cloudScale * (1.0 - Math.exp(-Math.pow(tRise / riseTau, 0.90)));
-  const capRadiusGrowth =
-    2650 * cloudScale * (1.0 - Math.exp(-Math.pow(Math.max(0, t - 0.7 * Math.min(2.0, thermalTimeScale)) / (64.0 * clamp(Math.pow(w / YIELD_KT, 0.1), 0.6, 1.35)), 0.88)));
+  const riseTau =
+    mushroomFactor > 0.01
+      ? 118.0 * clamp(Math.pow(w / YIELD_KT, 0.14), 0.42, 1.85)
+      : 26.0;
+  const capTau =
+    mushroomFactor > 0.01
+      ? 105.0 * clamp(Math.pow(w / YIELD_KT, 0.14), 0.45, 1.95)
+      : 22.0;
 
-  const capRadius = Math.max(earlyFireballR, earlyFireballR * 0.88 + capRadiusGrowth);
-  const torusMorph = smoothstep(0.85 * Math.min(2.2, thermalTimeScale), 5.8 * Math.min(2.2, thermalTimeScale), t);
-  const anvilFactor = smoothstep(52.0, 145.0, t);
+  const riseFrac = 1.0 - Math.exp(-Math.pow(tRise / riseTau, 0.86));
+  const capFrac = 1.0 - Math.exp(-Math.pow(Math.max(0, t - 0.65 * Math.min(2.0, thermalTimeScale)) / capTau, 0.84));
 
-  const aspectY = lerp(0.92, 0.52, torusMorph) * lerp(1.0, 0.62, anvilFactor);
+  const torusMorph =
+    mushroomFactor *
+    smoothstep(0.85 * Math.min(2.2, thermalTimeScale), 5.8 * Math.min(2.2, thermalTimeScale), t);
+  const anvilFactor = mushroomFactor * smoothstep(45.0, 320.0, t);
+  const pileusFactor =
+    mushroomFactor * smoothstep(6.5, 16.0, t) * (1.0 - smoothstep(85.0, 195.0, t));
+
+  const capRadius = Math.max(earlyFireballR, earlyFireballR * 0.88 + plume.capR * capFrac);
+  const aspectY =
+    mushroomFactor > 0.01
+      ? lerp(0.92, 0.50, torusMorph) * lerp(1.0, 0.44, anvilFactor)
+      : lerp(0.90, 1.12, smoothstep(0.5, 24.0, t));
   const capHeight = capRadius * aspectY;
+
+  const targetCapCenterMax =
+    mushroomFactor > 0.01
+      ? Math.max(80, plume.topM - plume.capR * 0.22)
+      : Math.max(68, plume.topM - plume.capR * 0.65);
+  const buoyantLift = targetCapCenterMax * riseFrac;
 
   const fireballCenterY =
     BURST_HEIGHT_M * (1.0 - smoothstep(0.0006, 0.004, t) * 0.55) +
-    smoothstep(0.05, 0.8, t) * 58.0 * clamp(fireballScale, 0.4, 3.2) +
-    buoyantLift * 0.82;
-  const capCenterY = Math.max(capHeight * 0.35, fireballCenterY);
+    smoothstep(0.05, 0.8, t) * 44.0 * clamp(fireballScale, 0.35, 3.0) +
+    buoyantLift;
+  const capCenterY = Math.max(capHeight * 0.38, fireballCenterY);
   const fireballTopY = Math.max(BURST_HEIGHT_M + earlyFireballR, capCenterY + capHeight);
   const fireballRadius = capRadius;
 
-  // Rising dirt stem
-  const stemFactor = smoothstep(0.45 * Math.min(2.0, thermalTimeScale), 2.8 * Math.min(2.0, thermalTimeScale), t);
-  const stemTopY = Math.max(0, capCenterY - capHeight * 0.28);
-  const stemRadiusWaist = lerp(55, 385, 1 - Math.exp(-t / 34.0)) * cloudScale * stemFactor;
-  const stemRadiusBase = stemRadiusWaist * lerp(1.65, 2.35, smoothstep(2.0, 40.0, t));
+  // Rising dirt stem (suppressed for sub-0.25 kt bursts so they don't form a mushroom stem)
+  const stemFactor =
+    mushroomFactor *
+    smoothstep(0.45 * Math.min(2.0, thermalTimeScale), 2.8 * Math.min(2.0, thermalTimeScale), t);
+  const stemTopY = Math.max(0, capCenterY - capHeight * 0.25);
+  const waistRatio = lerp(0.11, 0.14, smoothstep(20.0, 50000.0, w));
+  const stemRadiusWaist =
+    Math.max(18.0, plume.capR * waistRatio) * (1.0 - Math.exp(-t / 34.0)) * stemFactor;
+  const stemRadiusBase = stemRadiusWaist * lerp(1.65, 2.35, smoothstep(2.0, 45.0, t));
 
-  const vortexAngle = 1.65 * Math.log(1 + t * 0.85) + 0.022 * t;
-  const stemRise = 0.75 * Math.log(1 + t * 1.1) + 0.048 * t;
+  const vortexAngle = 1.65 * Math.log(1 + t * 0.85) + 0.014 * t;
+  const stemRise = 0.75 * Math.log(1 + t * 1.1) + 0.038 * t;
 
   // Guy-wire "rope tricks"
   const ropeTrickFactor =
@@ -442,39 +505,53 @@ export function evaluateBlastState(tRaw: number, yieldKt = YIELD_KT): BlastState
   const shockAlpha =
     shockBreakaway *
     (1.0 / Math.pow(1 + shockRadius / shockFadeDist, 1.12)) *
-    (1 - smoothstep(28 * clamp(blastScale, 0.5, 4.5), 52 * clamp(blastScale, 0.5, 4.5), t));
+    (1 - smoothstep(28 * clamp(blastScale, 0.5, 4.5), 58 * clamp(blastScale, 0.5, 4.5), t));
 
   // Wilson condensation cloud
   const wilsonAlpha =
     smoothstep(0.11 * Math.min(2.2, thermalTimeScale), 0.34 * Math.min(2.2, thermalTimeScale), t) *
     (1.0 - smoothstep(1.15 * Math.min(3.0, thermalTimeScale), 3.1 * Math.min(3.0, thermalTimeScale), t)) *
-    0.82;
-  const wilsonRadius = lerp(245 * fireballScale, 1180 * Math.max(0.35, cloudScale), smoothstep(0.08, 3.0 * Math.min(2.5, thermalTimeScale), t));
+    (mushroomFactor > 0.01 ? 0.82 : 0.36);
+  const wilsonRadius = lerp(
+    245 * fireballScale,
+    1180 * Math.max(0.28, cloudScale),
+    smoothstep(0.08, 3.0 * Math.min(2.5, thermalTimeScale), t)
+  );
 
-  // Condensation skirt collars hugging the stem
+  // Condensation skirt collars hugging the stem (mushroom yields only)
   const collarFactor =
-    smoothstep(3.2, 11.0, t) * (1.0 - smoothstep(85.0, 165.0, t));
+    mushroomFactor * smoothstep(3.2, 12.0, t) * (1.0 - smoothstep(110.0, 260.0, t));
 
-  // Ground base surge & dust skirt
+  // Ground base surge & dust skirt (wide flaring turbulent skirt for sub-0.25 kt blasts too)
   const baseSurgeRadius = lerp(
     shockRadius * 0.92,
-    2400 * cloudScale * (1 - Math.exp(-t / 42.0)) + 280 * fireballScale,
-    smoothstep(0.8, 7.5, t)
+    Math.max(earlyFireballR * 2.8, plume.capR * (mushroomFactor > 0.01 ? 0.82 : 1.75)) * (1 - Math.exp(-t / 28.0)) +
+      240 * fireballScale,
+    smoothstep(0.6, 5.5, t)
   );
-  const baseSurgeHeight = lerp(42 * clamp(fireballScale, 0.35, 3.5), 460 * cloudScale, 1 - Math.exp(-t / 28.0));
-  const baseSurgeAlpha = smoothstep(0.012, 0.25, t) * (1 - smoothstep(110, 180, t) * 0.45);
+  const baseSurgeHeight = lerp(
+    36 * clamp(fireballScale, 0.25, 3.5),
+    mushroomFactor > 0.01
+      ? Math.max(58, plume.capR * 0.16) * clamp(cloudScale, 0.3, 2.2)
+      : Math.max(38, plume.capR * 0.52),
+    1 - Math.exp(-t / 18.0)
+  );
+  const baseSurgeAlpha =
+    mushroomFactor > 0.01
+      ? smoothstep(0.012, 0.25, t) * (1 - smoothstep(180, 480, t) * 0.65)
+      : smoothstep(0.012, 0.22, t) * (1 - smoothstep(36, 125, t));
 
   // Crater excavation & Trinitite cooling
   const craterProgress = smoothstep(0.0008, 0.08 * Math.min(2.5, thermalTimeScale), t);
   const trinititeHeat =
-    smoothstep(0.0008, 0.015, t) * Math.exp(-Math.max(0, t - 0.5) / (28.0 * clamp(thermalTimeScale, 0.5, 2.5)));
+    smoothstep(0.0008, 0.015, t) * Math.exp(-Math.max(0, t - 0.5) / (38.0 * clamp(thermalTimeScale, 0.5, 2.8)));
   const thermalDose = smoothstep(0.001, 0.65 * Math.min(2.5, thermalTimeScale), t);
 
   const flashRGB = temperatureToRGB(tEff < 0.005 ? Math.max(16000, temperatureK) : temperatureK);
 
   // Phase classification
-  let phaseLabel = 'STABILIZING ANVIL';
-  let phaseCode = 'ANVIL';
+  let phaseLabel = mushroomFactor > 0.01 ? 'STABILIZED ANVIL · DRIFT' : 'DISPERSING SMOKE PLUME';
+  let phaseCode = mushroomFactor > 0.01 ? 'STABLE' : 'PLUME';
   if (tEff < 0.0008) {
     phaseLabel = 'RADIATIVE FIREBALL';
     phaseCode = 'PLASMA';
@@ -488,14 +565,25 @@ export function evaluateBlastState(tRaw: number, yieldKt = YIELD_KT): BlastState
     phaseLabel = 'SECOND THERMAL MAXIMUM';
     phaseCode = '2ND MAX';
   } else if (t < 2.6 * Math.min(2.2, thermalTimeScale)) {
-    phaseLabel = 'MACH STEM · WILSON CLOUD';
+    phaseLabel = 'MACH STEM · SHOCK FRONT';
     phaseCode = 'SHOCK';
+  } else if (mushroomFactor <= 0.01) {
+    if (t < 28.0) {
+      phaseLabel = 'BUOYANT SMOKE COLUMN';
+      phaseCode = 'COLUMN';
+    } else if (t < 95.0) {
+      phaseLabel = 'TURBULENT SMOKE PLUME';
+      phaseCode = 'PLUME';
+    }
   } else if (t < 26.0) {
     phaseLabel = 'BUOYANT TOROIDAL ASCENT';
     phaseCode = 'ASCENT';
-  } else if (t < 75.0) {
+  } else if (t < 95.0) {
     phaseLabel = 'MUSHROOM STEM · COLLARS';
     phaseCode = 'CLOUD';
+  } else if (t < 260.0) {
+    phaseLabel = 'TROPOPAUSE ANVIL SPREAD';
+    phaseCode = 'ANVIL';
   }
 
   return {
@@ -517,6 +605,8 @@ export function evaluateBlastState(tRaw: number, yieldKt = YIELD_KT): BlastState
     stemFactor,
     torusMorph,
     anvilFactor,
+    mushroomFactor,
+    pileusFactor,
     vortexAngle,
     stemRise,
     temperatureK,
@@ -547,11 +637,11 @@ export function evaluateBlastState(tRaw: number, yieldKt = YIELD_KT): BlastState
   };
 }
 
-// Piecewise-logarithmic scrubber mapping [-10, 180] <-> [0, 1]
-const SEG_ZERO = 0.13; // -10s .. 0s (linear)
-const SEG_FASTAX = 0.44; // 0 .. 0.1s (log from 0.0001s)
-const SEG_SHOCK = 0.72; // 0.1s .. 10s (log)
-// 0.72 .. 1.0: 10s .. 180s (log)
+// Piecewise-logarithmic scrubber mapping [-10, 600] <-> [0, 1]
+const SEG_ZERO = 0.12; // -10s .. 0s (linear)
+const SEG_FASTAX = 0.40; // 0 .. 0.1s (log from 0.0001s)
+const SEG_SHOCK = 0.66; // 0.1s .. 10s (log)
+// 0.66 .. 1.0: 10s .. 600s (log)
 
 const T_EPS = 0.0001; // 0.1 ms
 
@@ -600,12 +690,13 @@ export const TIMELINE_TICKS: Array<{ label: string; time: number; pos: number; m
   { label: '0.1s', time: 0.1, pos: timeToSlider(0.1) },
   { label: '1s', time: 1.0, pos: timeToSlider(1.0), major: true },
   { label: '10s', time: 10.0, pos: timeToSlider(10.0) },
-  { label: '25s', time: 25.18, pos: timeToSlider(25.18) },
-  { label: '60s', time: 60.0, pos: timeToSlider(60.0) },
-  { label: '180s', time: 180.0, pos: timeToSlider(180.0) },
+  { label: '30s', time: 30.0, pos: timeToSlider(30.0) },
+  { label: '2m', time: 120.0, pos: timeToSlider(120.0), major: true },
+  { label: '5m', time: 300.0, pos: timeToSlider(300.0) },
+  { label: '10m', time: 600.0, pos: timeToSlider(600.0), major: true },
 ];
 
-export type TimeScaleMode = 'auto' | '0.002' | '0.02' | '0.2' | '1' | '5' | '20';
+export type TimeScaleMode = 'auto' | '0.002' | '0.02' | '0.2' | '1' | '5' | '20' | '50';
 
 export const TIME_SCALE_OPTIONS: Array<{ id: TimeScaleMode; label: string }> = [
   { id: 'auto', label: 'AUTO' },
@@ -615,12 +706,13 @@ export const TIME_SCALE_OPTIONS: Array<{ id: TimeScaleMode; label: string }> = [
   { id: '1', label: '1× REAL' },
   { id: '5', label: '5×' },
   { id: '20', label: '20×' },
+  { id: '50', label: '50×' },
 ];
 
 /**
  * Smooth adaptive time-dilation factor for AUTO mode so the viewer witnesses
  * the iconic sub-millisecond Fastax fireball, 16 ms Brixner blisters, breakaway,
- * real-time structural blast transit, and full 10.8 km mushroom ascent.
+ * real-time structural blast transit, and full 10-minute anvil stabilization.
  */
 export function getAutoTimeScale(t: number): number {
   if (t < 0) return 1.0;
@@ -629,8 +721,9 @@ export function getAutoTimeScale(t: number): number {
   if (t < 0.18) return lerp(0.012, 0.085, (t - 0.028) / 0.152);
   if (t < 1.2) return lerp(0.085, 0.55, (t - 0.18) / 1.02);
   if (t < 3.5) return lerp(0.55, 1.0, (t - 1.2) / 2.3);
-  if (t < 30.0) return 1.0; // Authentic real-time through S-10000 shockwave arrival!
-  return lerp(1.0, 3.2, smoothstep(30.0, 95.0, t));
+  if (t < 30.0) return 1.0; // Authentic real-time through S-10000 shockwave arrival
+  if (t < 95.0) return lerp(1.0, 4.5, smoothstep(30.0, 95.0, t));
+  return lerp(4.5, 16.0, smoothstep(95.0, 260.0, t));
 }
 
 export function formatTPlus(t: number): string {
@@ -693,9 +786,12 @@ export const SITES = {
   sheds: makeSite('sheds', 'Blast-Effect Test Sheds', 'TEST SHEDS', 848, 850, 12),
   ranch: makeSite('ranch', 'McDonald Ranch House', 'MCDONALD RANCH', 1420, 2888, 16),
   town: makeSite('town', 'Engle Junction Township', 'ENGLE JUNCTION', 1770, -1770, 15),
+  weststop: makeSite('weststop', 'West Highway Truck Stop', 'WEST STOP', -4200, 0, 14),
+  northsiding: makeSite('northsiding', 'North Rail Siding', 'NORTH SIDING', 0, -4400, 14),
   s10000: makeSite('s10000', 'South-10000 Control Bunker', 'S-10000', 0, 9144, 22),
   w10000: makeSite('w10000', 'West-10000 Camera Bunker', 'W-10000', -9144, 0, 18),
   n10000: makeSite('n10000', 'North-10000 Shelter', 'N-10000', 0, -9144, 18),
+  southstation: makeSite('southstation', 'South Range Radar Post', 'SOUTH RADAR', 0, 14500, 18),
   oscura: makeSite('oscura', 'Oscura Mountains', 'OSCURA MTNS', 13200, -1800, 1180),
 } as const;
 
@@ -705,7 +801,11 @@ export const LANDMARK_LIST: SiteCoord[] = [
   SITES.sheds,
   SITES.town,
   SITES.ranch,
+  SITES.weststop,
+  SITES.northsiding,
   SITES.s10000,
+  SITES.w10000,
+  SITES.n10000,
   SITES.oscura,
 ];
 
@@ -802,5 +902,104 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     fov: 46,
     position: [-3800, 2400, 4600],
     target: [180, 180, 0],
+  },
+];
+
+export type RecCameraId = 'fastax' | 'jumbo' | 'sheds' | 'town' | 's10000' | 'b29';
+
+export interface RecordingCameraDef {
+  id: RecCameraId;
+  code: string;
+  label: string;
+  fpsLabel: string;
+  resW: number;
+  resH: number;
+  monochrome: boolean;
+  fov: number;
+  armorPsi: number; // Overpressure threshold before camera feed is lost
+  pos: [number, number, number]; // x, heightAboveGround (or absolute altitude if isAerial), z
+  lookAt: [number, number, number];
+  isAerial?: boolean;
+}
+
+export const RECORDING_CAMERAS: RecordingCameraDef[] = [
+  {
+    id: 'fastax',
+    code: 'CAM-01',
+    label: 'W-100 FASTAX',
+    fpsLabel: '10,000 FPS · B&W',
+    resW: 256,
+    resH: 144,
+    monochrome: true,
+    fov: 38,
+    armorPsi: 220, // Armored quartz slit bunker
+    pos: [-52, 2.2, 62.4],
+    lookAt: [0, 28, 0],
+  },
+  {
+    id: 'jumbo',
+    code: 'CAM-02',
+    label: 'JUMBO BUNKER',
+    fpsLabel: '24 FPS · B&W',
+    resW: 320,
+    resH: 180,
+    monochrome: true,
+    fov: 44,
+    armorPsi: 140,
+    pos: [SITES.jumbo.x + 16.3, 2.2, SITES.jumbo.z - 10.6],
+    lookAt: [SITES.jumbo.x, 8.5, SITES.jumbo.z],
+  },
+  {
+    id: 'sheds',
+    code: 'CAM-03',
+    label: 'SHEDS TOWER',
+    fpsLabel: '48 FPS · TELE',
+    resW: 320,
+    resH: 180,
+    monochrome: false,
+    fov: 42,
+    armorPsi: 24, // Exposed timber tower
+    pos: [SITES.sheds.x + 20.5, 10.6, SITES.sheds.z - 14.5],
+    lookAt: [0, 65, 0],
+  },
+  {
+    id: 'town',
+    code: 'CAM-04',
+    label: 'ENGLE MAIN ST',
+    fpsLabel: '30 FPS · COLOR',
+    resW: 360,
+    resH: 202,
+    monochrome: false,
+    fov: 46,
+    armorPsi: 18,
+    pos: [SITES.town.x + 16, 4.2, SITES.town.z - 12],
+    lookAt: [0, 120, 0],
+  },
+  {
+    id: 's10000',
+    code: 'CAM-05',
+    label: 'S-10000 OPTIC',
+    fpsLabel: '64 FPS · MITCHELL',
+    resW: 384,
+    resH: 216,
+    monochrome: false,
+    fov: 28,
+    armorPsi: 95,
+    pos: [SITES.s10000.x + 2.4, 2.2, SITES.s10000.z - 12.2],
+    lookAt: [0, 420, 0],
+  },
+  {
+    id: 'b29',
+    code: 'CAM-06',
+    label: 'B-29 BELLY CAM',
+    fpsLabel: '24 FPS · AERIAL',
+    resW: 320,
+    resH: 180,
+    monochrome: true,
+    fov: 48,
+    armorPsi: 35,
+    pos: [-4200, 2400, 4200],
+    lookAt: [0, 320, 0],
+    isAerial: true,
   },
 ];

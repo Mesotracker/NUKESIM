@@ -16,7 +16,7 @@ import type { StructuresSystem } from './structures';
 
 const CLOUD_VERT = /* glsl */ `
   attribute vec4 aSeed; // x, y, z, w in [0, 1]
-  attribute float aRole; // 0 cap, 1 core, 2 stem, 3 baseSurge/dust, 4 collar, 5 wilson
+  attribute float aRole; // 0 cap/plume, 1 core, 2 stem, 3 inner baseSurge, 4 collar, 5 wilson, 6 pileus
 
   uniform float uTime;
   uniform float uCapRadius;
@@ -25,6 +25,8 @@ const CLOUD_VERT = /* glsl */ `
   uniform float uEarlyRadius;
   uniform float uTorusMorph;
   uniform float uAnvilFactor;
+  uniform float uMushroomFactor;
+  uniform float uPileusFactor;
   uniform float uVortexAngle;
   uniform float uStemFactor;
   uniform float uStemRadiusBase;
@@ -60,18 +62,17 @@ const CLOUD_VERT = /* glsl */ `
   const float PI = 3.14159265;
   const float TAU = 6.28318530;
 
-  // 4-octave trigonometric turbulence with domain-warping capability
-  float fbm4(vec3 p) {
-    float v = 0.0;
-    float a = 0.5;
-    for (int i = 0; i < 4; i++) {
-      v += a * (
-        sin(p.x) * cos(p.y * 1.13 + p.z * 0.71) +
-        sin(p.y * 1.27 - p.x * 0.63) * cos(p.z * 0.97)
-      ) * 0.5;
-      p = p * 2.09 + vec3(1.7, -2.3, 3.1);
-      a *= 0.48;
-    }
+  // Fast 2-octave trigonometric turbulence with domain-warping capability (low GPU vertex ALU)
+  float fbm2(vec3 p) {
+    float v = 0.5 * (
+      sin(p.x) * cos(p.y * 1.13 + p.z * 0.71) +
+      sin(p.y * 1.27 - p.x * 0.63) * cos(p.z * 0.97)
+    ) * 0.5;
+    p = p * 2.13 + vec3(1.7, -2.3, 3.1);
+    v += 0.25 * (
+      sin(p.x) * cos(p.y * 1.13 + p.z * 0.71) +
+      sin(p.y * 1.27 - p.x * 0.63) * cos(p.z * 0.97)
+    ) * 0.5;
     return v;
   }
 
@@ -109,7 +110,10 @@ const CLOUD_VERT = /* glsl */ `
       return;
     }
 
-    // ---- ROLE 0: DOMAIN-WARPED FIREBALL DOME -> TOROIDAL MUSHROOM CAP ----
+    float subPlume = 1.0 - uMushroomFactor;
+    float subDriftX = subPlume * smoothstep(4.0, 85.0, uTime) * uCapRadius * 0.24;
+
+    // ---- ROLE 0: DOMAIN-WARPED FIREBALL DOME -> TOROIDAL MUSHROOM CAP OR TURBULENT 500t-STYLE PLUME ----
     if (aRole < 0.5) {
       float cosPhi = mix(-0.88, 1.0, aSeed.y);
       float sinPhi = sqrt(max(0.0, 1.0 - cosPhi * cosPhi));
@@ -117,59 +121,70 @@ const CLOUD_VERT = /* glsl */ `
 
       // Domain-warped Rayleigh-Taylor / Brixner blister lobes
       vec3 warp = vec3(
-        fbm4(sphDir * 2.4 + vec3(0.0, -uVortexAngle * 0.25, 1.2)),
-        fbm4(sphDir * 2.4 + vec3(3.1, uVortexAngle * 0.30, -0.7)),
-        fbm4(sphDir * 2.4 + vec3(-1.9, 0.8, uVortexAngle * 0.22))
-      ) * 0.45;
-      float lobe = fbm4((sphDir + warp) * 3.8 + vec3(0.0, -uVortexAngle * 0.45, 0.0));
-      float fineLobe = fbm4((sphDir + warp * 0.5) * 9.2 + vec3(2.1, uVortexAngle * 0.9, -1.4));
-      float rShell = mix(0.68, 1.09, pow(max(0.0001, aSeed.z), 0.54));
-      float blister = 1.0 + lobe * 0.19 + fineLobe * 0.085;
+        fbm2(sphDir * 2.4 + vec3(0.0, -uVortexAngle * 0.25, 1.2)),
+        fbm2(sphDir * 2.4 + vec3(3.1, uVortexAngle * 0.30, -0.7)),
+        fbm2(sphDir * 2.4 + vec3(-1.9, 0.8, uVortexAngle * 0.22))
+      ) * 0.48;
+      float lobe = fbm2((sphDir + warp) * 3.6 + vec3(0.0, -uVortexAngle * 0.45, 0.0));
+      float fineLobe = fbm2((sphDir + warp * 0.5) * 8.4 + vec3(2.1, uVortexAngle * 0.85, -1.4));
+      float rShell = mix(0.66, 1.12, pow(max(0.0001, aSeed.z), 0.54));
+      float billowAmp = mix(1.0, 1.55, subPlume);
+      float blister = 1.0 + lobe * 0.22 * billowAmp + fineLobe * 0.10 * billowAmp;
 
       vec3 posEarly = sphDir * uCapRadius * rShell * blister;
-      posEarly.y *= 0.86;
+      float plumeStretch = mix(0.92, 1.16, subPlume * smoothstep(0.6, 28.0, uTime));
+      posEarly.y *= plumeStretch;
+      posEarly.x += subDriftX * (0.75 + 0.35 * aSeed.w);
+      posEarly.xz *= 1.0 + subPlume * smoothstep(4.0, 75.0, uTime) * (0.14 + 0.18 * aSeed.y);
       posEarly.y += uCapCenterY;
-      if (posEarly.y < uCapRadius * 0.08) {
-        float push = max(0.0, (uCapRadius * 0.08 - posEarly.y) / max(1.0, uCapRadius));
-        posEarly.xz *= (1.0 + push * 0.36);
-        posEarly.y = max(posEarly.y, uCapRadius * 0.04 * aSeed.w);
+      if (posEarly.y < uCapRadius * 0.10) {
+        float push = max(0.0, (uCapRadius * 0.10 - posEarly.y) / max(1.0, uCapRadius));
+        posEarly.xz *= (1.0 + push * 0.34);
+        posEarly.y = max(posEarly.y, uCapRadius * 0.05 * aSeed.w);
       }
 
-      // Rolling toroidal mushroom vortex with Kelvin-Helmholtz rim curling
+      // Rolling toroidal mushroom vortex with Kelvin-Helmholtz rim curling + tropopause anvil spread
       float polSpeed = 0.72 + 0.56 * aSeed.w;
       float theta = aSeed.y * TAU - uVortexAngle * polSpeed;
-      float majorR = uCapRadius * mix(0.46, 0.64, uAnvilFactor);
-      float minorR = uCapRadius * mix(0.42, 0.34, uAnvilFactor);
+      float majorR = uCapRadius * mix(0.46, 0.68, uAnvilFactor);
+      float minorR = uCapRadius * mix(0.42, 0.31, uAnvilFactor);
 
       float tubeFill = mix(0.26, 1.14, pow(max(0.0001, aSeed.z), 0.48));
       vec3 torusSample = vec3(ca * (1.2 + cos(theta)), sin(theta) * 1.4, sa * (1.2 + cos(theta)));
-      float tLobe = fbm4((torusSample + warp * 0.4) * 3.1 + vec3(0.0, -uVortexAngle * 0.28, 0.0));
-      float tFine = fbm4(torusSample * 7.6 + vec3(aSeed.w * 4.0, uVortexAngle * 0.55, 0.0));
+      float tLobe = fbm2((torusSample + warp * 0.4) * 3.1 + vec3(0.0, -uVortexAngle * 0.28, 0.0));
+      float tFine = fbm2(torusSample * 7.2 + vec3(aSeed.w * 4.0, uVortexAngle * 0.55, 0.0));
       float khCurl = sin(az * 7.0 + theta * 2.0 + tLobe * 3.0) * 0.055 * uTorusMorph;
       float disp = 1.0 + tLobe * 0.34 + tFine * 0.16 + khCurl;
 
       float crownFill = step(0.84, aSeed.w);
-      float rHoriz = mix(majorR + cos(theta) * minorR * tubeFill * disp, uCapRadius * 0.48 * sqrt(aSeed.z), crownFill);
+      float skirtSag = uAnvilFactor * smoothstep(0.68, 1.0, aSeed.z) * (0.28 + 0.35 * aSeed.y);
+      float rHoriz = mix(
+        majorR + cos(theta) * minorR * tubeFill * disp * (1.0 + uAnvilFactor * 0.12),
+        uCapRadius * mix(0.48, 0.62, uAnvilFactor) * sqrt(max(0.0, aSeed.z)),
+        crownFill
+      );
       float yOff = mix(
-        sin(theta) * minorR * tubeFill * disp * mix(0.84, 0.56, uAnvilFactor),
-        minorR * (0.45 + 0.58 * aSeed.y + tLobe * 0.25) * mix(0.95, 0.62, uAnvilFactor),
+        sin(theta) * minorR * tubeFill * disp * mix(0.84, 0.46, uAnvilFactor) - minorR * skirtSag,
+        minorR * (0.45 + 0.58 * aSeed.y + tLobe * 0.25) * mix(0.95, 0.50, uAnvilFactor),
         crownFill
       );
       vec3 posTorus = vec3(ca * rHoriz, uCapCenterY + yOff, sa * rHoriz);
 
       center = mix(posEarly, posTorus, uTorusMorph);
-      center.x += smoothstep(1400.0, 12000.0, center.y) * max(280.0, uCapRadius * 0.14);
+      float shearAmt = smoothstep(1400.0, 42000.0, center.y) * max(180.0, uCapRadius * 0.16) * (0.35 + 0.65 * smoothstep(20.0, 400.0, uTime));
+      center.x += shearAmt * uMushroomFactor;
       center.y = max(center.y, 1.5);
 
-      float baseSize = uCapRadius * mix(0.048, 0.128, aSeed.w * 0.65 + (1.0 - aSeed.z) * 0.35);
-      size = baseSize * mix(1.0, 0.76, smoothstep(0.65, 1.05, aSeed.z) * aSeed.x);
+      float baseSize = uCapRadius * mix(0.064, 0.168, aSeed.w * 0.65 + (1.0 - aSeed.z) * 0.35);
+      float nonMushroomFade = mix(1.0, 1.0 - smoothstep(65.0, 175.0, uTime) * 0.88, subPlume);
+      size = baseSize * mix(1.0, 0.78, smoothstep(0.65, 1.05, aSeed.z) * aSeed.x) * nonMushroomFade;
 
-      // ---- Rich Radiative & Convective Smoke Coloration ----
+      // ---- Rich Radiative & Convective Smoke Coloration (dark soot + glowing fissures for sub-0.25 kt) ----
       float outerFactor = clamp(aSeed.z, 0.0, 1.0);
       float heightNorm = clamp((center.y - (uCapCenterY - uCapHeight)) / max(1.0, uCapHeight * 2.1), 0.0, 1.0);
-      float crevice = clamp(0.54 - lobe * 0.9 - fineLobe * 0.6 - tLobe * 0.75 * uTorusMorph, 0.0, 1.0);
+      float crevice = clamp(0.56 - lobe * 0.95 - fineLobe * 0.65 - tLobe * 0.75 * uTorusMorph, 0.0, 1.0);
       vCrevice = crevice;
-      ao = mix(0.40, 1.20, clamp(outerFactor * 0.65 + (1.0 - crevice) * 0.45 + heightNorm * 0.25, 0.0, 1.0));
+      ao = mix(0.38, 1.18, clamp(outerFactor * 0.62 + (1.0 - crevice) * 0.48 + heightNorm * 0.25, 0.0, 1.0));
 
       float sunHigh = smoothstep(2200.0, 7800.0, center.y);
       vec3 smokeBelly = mix(vec3(0.24, 0.20, 0.19), vec3(0.18, 0.18, 0.20), uValleyMode);
@@ -184,24 +199,29 @@ const CLOUD_VERT = /* glsl */ `
       vec3 dirtCol = mix(vec3(0.18, 0.14, 0.11), vec3(0.12, 0.12, 0.12), uValleyMode);
       smokeCol = mix(smokeCol, dirtCol, dirtSkirt * 0.85);
 
+      // Sub-0.25 kt Sailor-Hat-style dark charcoal soot shell with glowing convective orange fissures
+      vec3 subSootCol = mix(vec3(0.11, 0.095, 0.092), vec3(0.27, 0.22, 0.19), (1.0 - crevice) * 0.55 + heightNorm * 0.22);
+      smokeCol = mix(smokeCol, subSootCol, subPlume * 0.84);
+
       float cellWave = abs(sin(sphDir.x * 16.0 + lobe * 4.5) * cos(sphDir.y * 16.0 - fineLobe * 4.0) + sin(sphDir.z * 16.0));
       float crackMask = smoothstep(0.90, 1.36, cellWave + crevice * 0.58);
       float blisterHeat = mix(0.22, 1.24, crackMask);
 
       // Deep radiative core glow bleeds vividly through inner throat & deep lobe crevices
-      float throatHeat = (1.0 - smoothstep(0.0, 0.75, heightNorm)) * (1.0 - outerFactor * 0.52) * (1.0 - smoothstep(10.0, 52.0, uTime));
-      float crackHeat = crevice * (1.0 - smoothstep(3.5, 32.0, uTime)) * 0.84;
-      float baseHeat = clamp(uCoreHeat * (1.38 - outerFactor * 0.42) + throatHeat * 0.96 + crackHeat * 0.74, 0.0, 1.5);
+      float throatHeat = (1.0 - smoothstep(0.0, 0.78, heightNorm)) * (1.0 - outerFactor * 0.48) * (1.0 - smoothstep(10.0, 52.0, uTime));
+      float crackHeat = crevice * (1.0 - smoothstep(3.5, 42.0, uTime)) * mix(0.84, 1.15, subPlume);
+      float subFireGlow = subPlume * crevice * (1.0 - smoothstep(16.0, 58.0, uTime)) * (0.48 + 0.52 * (1.0 - heightNorm * 0.5));
+      float baseHeat = clamp(uCoreHeat * (1.38 - outerFactor * 0.42) + throatHeat * 0.96 + crackHeat * 0.74 + subFireGlow * 0.78, 0.0, 1.5);
       if (uTime < 0.003) {
         baseHeat += (1.0 - smoothstep(0.0001, 0.003, uTime)) * 0.45;
       }
       float finalHeat = mix(baseHeat, blisterHeat, uBlisterMottle * 0.88);
-      finalHeat *= (1.0 - dirtSkirt * 0.65);
+      finalHeat *= (1.0 - dirtSkirt * 0.45);
 
       vec3 fireCol = blackbody(finalHeat);
-      float fireBlend = clamp(smoothstep(0.12, 0.65, finalHeat) * (1.0 - smoothstep(20.0, 68.0, uTime) * 0.75), 0.0, 1.0);
-      albedo = mix(smokeCol, vec3(0.16, 0.12, 0.10), uBlisterMottle * 0.78 * (1.0 - crackMask));
-      emissive = fireCol * fireBlend * mix(0.92, 2.35, clamp(finalHeat, 0.0, 1.0));
+      float fireBlend = clamp(smoothstep(0.12, 0.62, finalHeat) * (1.0 - smoothstep(22.0, 72.0, uTime) * 0.78), 0.0, 1.0);
+      albedo = mix(smokeCol, vec3(0.14, 0.11, 0.095), uBlisterMottle * 0.78 * (1.0 - crackMask));
+      emissive = fireCol * fireBlend * mix(0.92, 2.25, clamp(finalHeat, 0.0, 1.0));
 
       // Signature ionized-air violet-magenta glow sheathing the outer cap!
       float rimShell = smoothstep(0.56, 0.98, outerFactor) * smoothstep(0.22, 0.88, heightNorm);
@@ -210,7 +230,8 @@ const CLOUD_VERT = /* glsl */ `
 
     // ---- ROLE 1: INNER INCANDESCENT HDR PLASMA CORE ----
     else if (aRole < 1.5) {
-      float coreVis = (1.0 - smoothstep(14.0, 52.0, uTime));
+      float coreFadeEnd = mix(52.0, 24.0, subPlume);
+      float coreVis = (1.0 - smoothstep(8.0, coreFadeEnd, uTime));
       if (coreVis <= 0.005) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
@@ -218,109 +239,110 @@ const CLOUD_VERT = /* glsl */ `
       float cosPhi = mix(-0.85, 0.95, aSeed.y);
       float sinPhi = sqrt(max(0.0, 1.0 - cosPhi * cosPhi));
       vec3 d = vec3(ca * sinPhi, cosPhi, sa * sinPhi);
-      float r = uCapRadius * mix(0.12, 0.56, aSeed.z) * mix(1.0, 0.72, uTorusMorph);
+      float r = uCapRadius * mix(0.12, 0.52, aSeed.z) * mix(1.0, 0.72, uTorusMorph);
       float cyCore = max(2.0, uCapCenterY + d.y * r * 0.68);
-      center = vec3(d.x * r + smoothstep(1400.0, 12000.0, cyCore) * max(280.0, uCapRadius * 0.14), cyCore, d.z * r);
-      size = uCapRadius * mix(0.075, 0.17, aSeed.w) * coreVis;
-      float heat = clamp(uCoreHeat * 1.48 + 0.25, 0.0, 1.5);
+      center = vec3(d.x * r + subDriftX * 0.85 + smoothstep(1400.0, 12000.0, cyCore) * max(280.0, uCapRadius * 0.14) * uMushroomFactor, cyCore, d.z * r);
+      size = uCapRadius * mix(0.095, 0.21, aSeed.w) * coreVis;
+      float heat = clamp(uCoreHeat * 1.42 + 0.20, 0.0, 1.5);
       if (uTime < 0.002) heat = 1.48;
       albedo = vec3(1.0, 0.92, 0.72);
-      emissive = blackbody(heat) * mix(0.92, 2.65, coreVis);
+      emissive = blackbody(heat) * mix(0.85, 2.45, coreVis);
     }
 
-    // ---- ROLE 2: RISING DIRT & ASH STEM / SUCTION COLUMN ----
+    // ---- ROLE 2: RISING DIRT & ASH STEM (MUSHROOM) OR THICK CHURNING 500t-STYLE PLUME NECK ----
     else if (aRole < 2.5) {
-      if (uStemFactor <= 0.01) {
+      float subNeckVis = subPlume * smoothstep(0.08, 0.55, uTime) * (1.0 - smoothstep(65.0, 175.0, uTime) * 0.88);
+      float effStem = max(uStemFactor, subNeckVis);
+      if (effStem <= 0.01) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
       }
       float h = fract(aSeed.y + uStemRise * (0.24 + 0.16 * aSeed.w));
       float loopFade = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(0.90, 1.0, h));
-      float y = h * (uStemTopY + uCapHeight * 0.45);
-      float foot = pow(max(0.0001, 1.0 - h), 2.6);
-      float throat = h * h * h;
-      float rProfile = mix(uStemRadiusWaist, uStemRadiusBase, foot) + uStemRadiusWaist * throat * 0.75;
-      float turb = fbm4(vec3(ca * 2.5, h * 9.0 - uStemRise * 1.5, sa * 2.5));
-      float rad = rProfile * mix(0.32, 1.08, pow(max(0.0001, aSeed.z), 0.55)) * (1.0 + turb * 0.26);
+      float topY = mix(uStemTopY + uCapHeight * 0.45, max(20.0, uCapCenterY + uCapHeight * 0.10), subPlume);
+      float y = h * topY;
 
-      float shearX = smoothstep(1400.0, 12000.0, y) * max(280.0, uCapRadius * 0.14);
-      center = vec3(ca * rad + shearX, y, sa * rad);
-      size = max(12.0, rProfile * mix(0.13, 0.32, aSeed.w)) * uStemFactor * loopFade;
+      float foot = pow(max(0.0001, 1.0 - h), 2.4);
+      float throat = h * h * h;
+      float mushroomProfile = mix(uStemRadiusWaist, uStemRadiusBase, foot) + uStemRadiusWaist * throat * 0.75;
+      // Thick flaring column connecting base surge cleanly into the cauliflower head for sub-0.25 kt
+      float subProfile = uCapRadius * mix(0.96, 0.56, smoothstep(0.0, 0.82, h));
+      float rProfile = mix(mushroomProfile, subProfile, subPlume);
+
+      float turb = fbm2(vec3(ca * 2.5, h * 8.0 - uStemRise * 1.4, sa * 2.5));
+      float rad = rProfile * mix(0.32, 1.12, pow(max(0.0001, aSeed.z), 0.55)) * (1.0 + turb * (0.26 + 0.18 * subPlume));
+
+      float shearX = smoothstep(1400.0, 42000.0, y) * max(180.0, uCapRadius * 0.16) * (0.35 + 0.65 * smoothstep(20.0, 400.0, uTime)) * uMushroomFactor;
+      center = vec3(ca * rad + shearX + subDriftX * h * 0.8, y, sa * rad);
+      size = max(subPlume > 0.5 ? 2.8 : 12.0, rProfile * mix(0.16, 0.38, aSeed.w)) * effStem * loopFade;
 
       vec3 dirtDark = mix(vec3(0.22, 0.17, 0.14), vec3(0.14, 0.14, 0.14), uValleyMode);
       vec3 dirtTan = mix(vec3(0.56, 0.44, 0.35), vec3(0.36, 0.34, 0.31), uValleyMode);
       vec3 ashLight = vec3(0.68, 0.62, 0.58);
-      albedo = mix(dirtDark, dirtTan, clamp(0.45 + turb * 0.6 + (1.0 - h) * 0.35, 0.0, 1.0));
-      albedo = mix(albedo, ashLight, smoothstep(0.45, 0.95, h) * smoothstep(20.0, 90.0, uTime));
-      ao = mix(0.52, 1.12, aSeed.z * 0.7 + 0.3);
+      vec3 mushCol = mix(dirtDark, dirtTan, clamp(0.45 + turb * 0.6 + (1.0 - h) * 0.35, 0.0, 1.0));
+      mushCol = mix(mushCol, ashLight, smoothstep(0.45, 0.95, h) * smoothstep(20.0, 90.0, uTime));
+      vec3 subCol = mix(vec3(0.10, 0.09, 0.09), vec3(0.28, 0.22, 0.18), clamp(0.35 + turb * 0.55 + h * 0.25, 0.0, 1.0));
+      albedo = mix(mushCol, subCol, subPlume);
+      ao = mix(0.48, 1.12, aSeed.z * 0.7 + 0.3);
 
       float throatGlow = smoothstep(0.35, 0.98, h) * (1.0 - smoothstep(3.5, 28.0, uTime));
-      float coreSpark = (1.0 - aSeed.z) * (1.0 - smoothstep(1.5, 16.0, uTime)) * 0.72;
-      emissive = blackbody(0.35 + throatGlow * 0.78) * (throatGlow * 1.42 + coreSpark);
+      float subColumnFire = subPlume * (1.0 - smoothstep(12.0, 52.0, uTime)) * smoothstep(-0.15, 0.35, -turb) * (0.55 + 0.45 * (1.0 - aSeed.z));
+      float coreSpark = (1.0 - aSeed.z) * (1.0 - smoothstep(1.5, 18.0, uTime)) * 0.72;
+      emissive = blackbody(0.38 + max(throatGlow, subColumnFire) * 0.78) * (throatGlow * 1.42 + subColumnFire * 1.55 + coreSpark);
     }
 
-    // ---- ROLE 3: BASE SURGE & ADVANCING GROUND DUST SKIRT ----
+    // ---- ROLE 3: CENTRAL STEM BASE SURGE OR BROAD FLARING 500t-STYLE GROUND SKIRT ----
     else if (aRole < 3.5) {
       if (uBaseSurgeAlpha <= 0.01) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
       }
-      bool isMachWall = aSeed.w < 0.44;
-      if (isMachWall) {
-        float maxMachDust = max(3400.0, uEarlyRadius * 14.0);
-        float distFade = 1.0 - smoothstep(maxMachDust * 0.34, maxMachDust, uShockRadius);
-        if (distFade <= 0.01) {
-          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-          return;
-        }
-        float lag = mix(0.72, 0.99, aSeed.z);
-        float r = max(uEarlyRadius * 0.92, uShockRadius * lag);
-        float wallH = clamp(r * 0.14, 8.0, 240.0) * (1.0 - smoothstep(0.88, 1.0, lag) * 0.55) * distFade;
-        float y = aSeed.y * wallH;
-        center = vec3(ca * r, y + 1.0, sa * r);
-        size = clamp(r * 0.036, 4.0, 78.0) * mix(0.65, 1.45, aSeed.y) * distFade * uBaseSurgeAlpha;
-        vec3 dustA = mix(vec3(0.48, 0.38, 0.31), vec3(0.28, 0.27, 0.25), uValleyMode);
-        vec3 dustB = mix(vec3(0.76, 0.66, 0.56), vec3(0.56, 0.57, 0.56), uValleyMode);
-        albedo = mix(dustA, dustB, aSeed.y * 0.7 + 0.25);
-        ao = mix(0.62, 1.1, aSeed.y);
-      } else {
-        float roll = fract(aSeed.z + uTime * 0.035);
-        float rollFade = smoothstep(0.0, 0.12, roll) * (1.0 - smoothstep(0.82, 1.0, roll));
-        float r = mix(max(35.0, uStemRadiusBase * 0.65), uBaseSurgeRadius, roll);
-        float curlY = sin(roll * PI) * uBaseSurgeHeight * (0.45 + 0.55 * aSeed.y);
-        center = vec3(ca * r, max(2.0, curlY), sa * r);
-        size = clamp(uBaseSurgeRadius * 0.048, 8.0, 150.0) * mix(0.6, 1.35, aSeed.y) * rollFade * uBaseSurgeAlpha;
-        vec3 surgeA = mix(vec3(0.42, 0.33, 0.27), vec3(0.24, 0.24, 0.23), uValleyMode);
-        vec3 surgeB = mix(vec3(0.70, 0.60, 0.50), vec3(0.54, 0.55, 0.55), uValleyMode);
-        albedo = mix(surgeA, surgeB, aSeed.y * 0.65 + roll * 0.3);
-        ao = mix(0.55, 1.1, aSeed.y);
-      }
+      float roll = fract(aSeed.z + uTime * mix(0.028, 0.045, subPlume));
+      float rollFade = smoothstep(0.0, 0.12, roll) * (1.0 - smoothstep(0.80, 1.0, roll));
+      float surgeR = mix(
+        min(uBaseSurgeRadius, max(uStemRadiusBase * 2.2, uCapRadius * 0.68)),
+        max(uCapRadius * 1.55, uBaseSurgeRadius),
+        subPlume
+      );
+      float minR = mix(max(24.0, uStemRadiusBase * 0.55), max(4.0, uCapRadius * 0.22), subPlume);
+      float r = mix(minR, surgeR, roll);
+      float skirtTurb = fbm2(vec3(ca * 3.4, roll * 4.5, sa * 3.4));
+      float curlY = sin(roll * PI) * uBaseSurgeHeight * (0.42 + 0.58 * aSeed.y) * (1.0 + skirtTurb * 0.35 * subPlume);
+      center = vec3(ca * r, max(2.0, curlY), sa * r);
+      size = clamp(surgeR * mix(0.048, 0.095, subPlume), 2.5, 112.0) * mix(0.6, 1.28, aSeed.y) * rollFade * uBaseSurgeAlpha;
+      vec3 surgeA = mix(vec3(0.42, 0.33, 0.27), vec3(0.24, 0.24, 0.23), uValleyMode);
+      vec3 surgeB = mix(vec3(0.70, 0.60, 0.50), vec3(0.54, 0.55, 0.55), uValleyMode);
+      vec3 mushSurge = mix(surgeA, surgeB, aSeed.y * 0.65 + roll * 0.3);
+      vec3 subSkirtCol = mix(vec3(0.14, 0.12, 0.11), vec3(0.42, 0.36, 0.32), roll * 0.55 + aSeed.y * 0.35);
+      albedo = mix(mushSurge, subSkirtCol, subPlume);
+      ao = mix(0.52, 1.1, aSeed.y);
       float dustFire = smoothstep(0.01, 0.25, uTime) * (1.0 - smoothstep(1.2, 8.0, uTime)) * (1.0 - smoothstep(uEarlyRadius * 0.8, uEarlyRadius * 4.2, length(center.xz)));
-      emissive = vec3(1.0, 0.55, 0.20) * dustFire * 0.95;
+      float subSkirtFire = subPlume * (1.0 - roll * 0.72) * (1.0 - smoothstep(8.0, 38.0, uTime)) * smoothstep(-0.2, 0.35, -skirtTurb);
+      emissive = vec3(1.0, 0.55, 0.20) * dustFire * 0.95 + blackbody(0.45 + subSkirtFire * 0.65) * subSkirtFire * 1.45;
     }
 
-    // ---- ROLE 4: CONDENSATION SKIRT COLLARS / WILSON ICE RINGS ----
+    // ---- ROLE 4: 3-TIER STEM CONDENSATION SKIRT COLLARS ----
     else if (aRole < 4.5) {
       if (uCollarFactor <= 0.01 || uStemTopY < 320.0) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
       }
-      float ringIdx = aSeed.w > 0.45 ? 1.0 : 0.0;
-      float ringY = uStemTopY * mix(0.46, 0.78, ringIdx);
-      float ringR = mix(uStemRadiusWaist * 1.45, uCapRadius * 0.74, ringIdx) * mix(0.78, 1.18, aSeed.z);
-      float thick = clamp(ringR * 0.08, 18.0, 165.0);
+      float ringIdx = floor(aSeed.w * 3.0) * 0.5; // 0.0, 0.5, 1.0
+      float ringY = uStemTopY * mix(0.42, 0.84, ringIdx);
+      float ringR = mix(uStemRadiusWaist * 1.48, uCapRadius * 0.78, ringIdx) * mix(0.78, 1.18, aSeed.z);
+      float thick = clamp(ringR * 0.075, 16.0, 175.0);
       float wave = sin(az * 7.0 + ringIdx * 2.1 + uVortexAngle * 0.4) * thick * 0.4;
-      float shearX = smoothstep(1400.0, 12000.0, ringY) * max(280.0, uCapRadius * 0.14);
+      float shearX = smoothstep(1400.0, 42000.0, ringY) * max(180.0, uCapRadius * 0.16) * (0.35 + 0.65 * smoothstep(20.0, 400.0, uTime));
       center = vec3(ca * ringR + shearX, ringY + (aSeed.y - 0.5) * thick + wave, sa * ringR);
       float rFade = smoothstep(0.0, 0.2, aSeed.z) * (1.0 - smoothstep(0.85, 1.0, aSeed.z));
-      size = clamp(ringR * 0.068, 12.0, 130.0) * uCollarFactor * (0.45 + 0.55 * rFade);
+      size = clamp(ringR * 0.084, 15.0, 155.0) * uCollarFactor * (0.45 + 0.55 * rFade);
       albedo = mix(vec3(0.78, 0.84, 0.92), vec3(0.96, 0.94, 0.95), aSeed.y * 0.7 + 0.3);
       emissive = vec3(0.18, 0.20, 0.26) * uCollarFactor;
       ao = 1.05;
     }
 
     // ---- ROLE 5: FLEETING WILSON CONDENSATION CLOUD ----
-    else {
+    else if (aRole < 5.5) {
       if (uWilsonAlpha <= 0.01) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
@@ -330,10 +352,28 @@ const CLOUD_VERT = /* glsl */ `
       float r = uWilsonRadius * mix(0.86, 1.02, aSeed.z);
       center = vec3(ca * rHoriz * r, elev * r * 0.76 + 8.0, sa * rHoriz * r);
       float dissolve = smoothstep(1.0 - uWilsonAlpha * 1.25, 1.05 - uWilsonAlpha * 0.4, aSeed.w);
-      size = clamp(uWilsonRadius * 0.052, 6.0, 96.0) * dissolve * uWilsonAlpha;
+      size = clamp(uWilsonRadius * 0.064, 6.0, 108.0) * dissolve * uWilsonAlpha;
       albedo = vec3(0.88, 0.92, 0.97);
       emissive = uFlashColor * 0.38 * uWilsonAlpha + vec3(0.18, 0.22, 0.28) * uWilsonAlpha;
       ao = 1.08;
+    }
+
+    // ---- ROLE 6: HIGH-ALTITUDE PILEUS ICE-CAP CONDENSATION DOME ----
+    else {
+      if (uPileusFactor <= 0.01) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
+      float domeElev = mix(0.18, 0.98, aSeed.y);
+      float domeHoriz = sqrt(max(0.0, 1.0 - domeElev * domeElev));
+      float domeR = uCapRadius * mix(0.98, 1.18, aSeed.z);
+      float py = uCapCenterY + uCapHeight * 0.72 + domeElev * uCapHeight * 0.56;
+      float shearX = smoothstep(1400.0, 42000.0, py) * max(180.0, uCapRadius * 0.16) * (0.35 + 0.65 * smoothstep(20.0, 400.0, uTime));
+      center = vec3(ca * domeHoriz * domeR + shearX, py, sa * domeHoriz * domeR);
+      size = clamp(uCapRadius * 0.072, 16.0, 220.0) * uPileusFactor * (0.45 + 0.55 * aSeed.w);
+      albedo = vec3(0.94, 0.96, 0.99);
+      emissive = vec3(0.24, 0.26, 0.34) * uPileusFactor;
+      ao = 1.12;
     }
 
     if (size <= 0.02) {
@@ -399,7 +439,7 @@ const CLOUD_FRAG = /* glsl */ `
     // Radiative internal core scattering in deep cap fissures & upward bounce on stem/dust
     vec3 emissive = vEmissive;
     if (vRole < 0.5 && uCoreHeat > 0.04) {
-      float internalScatter = vCrevice * pow(uCoreHeat, 0.85) * 0.72;
+      float internalScatter = vCrevice * pow(max(0.0001, uCoreHeat), 0.85) * 0.72;
       emissive += vec3(1.0, 0.48, 0.12) * internalScatter;
     }
 
@@ -411,9 +451,11 @@ const CLOUD_FRAG = /* glsl */ `
       light += uFlashColor * uFlashIntensity * ndlCap * atten * 3.4;
     }
 
-    vec3 col = vColor * light * vAO + emissive;
+    vec3 col = min(vColor * light * vAO + emissive, vec3(24.0));
 
-    vec3 viewDir = normalize(vWorldPos - cameraPosition);
+    vec3 toCam = vWorldPos - cameraPosition;
+    float camLen = length(toCam);
+    vec3 viewDir = camLen > 0.001 ? toCam / camLen : vec3(0.0, 0.0, -1.0);
     float east = smoothstep(-0.35, 0.85, viewDir.x);
     float elev = smoothstep(0.0, 0.42, max(0.0, viewDir.y));
     vec3 fogCol = mix(mix(uFogHorizonWest, uFogHorizonEast, east), uFogZenith, elev);
@@ -422,7 +464,7 @@ const CLOUD_FRAG = /* glsl */ `
     fogAmt *= (1.0 - clamp(lum * 0.35, 0.0, 0.85));
     col = mix(col, fogCol, fogAmt);
 
-    gl_FragColor = vec4(col, 1.0);
+    gl_FragColor = vec4(max(vec3(0.0), col), 1.0);
   }
 `;
 
@@ -454,15 +496,16 @@ export function createDetonationSystem(
   const disposableMats: THREE.Material[] = [];
 
   // =========================================================================
-  // 1. 35,800-CUBE GPU VOLUMETRIC MICROVOXEL CLOUD & FIREBALL
+  // 1. 15,400-CUBE GPU VOLUMETRIC MICROVOXEL CLOUD & FIREBALL (LAG-OPTIMIZED)
   // =========================================================================
   const counts = [
-    18000, // 0: Fireball / toroidal mushroom cap
-    2400,  // 1: Inner incandescent HDR core
-    6400,  // 2: Rising dirt stem
-    5400,  // 3: Base surge & advancing Mach-stem dust skirt
-    2000,  // 4: Condensation collar rings
-    1600,  // 5: Wilson condensation dome
+    7800, // 0: Fireball / toroidal mushroom cap (or 500t-style billowing plume)
+    1100, // 1: Inner incandescent HDR core
+    2900, // 2: Rising dirt stem / churning plume neck
+    1400, // 3: Central base surge / ground skirt
+    950,  // 4: 3-tier stem condensation collar rings
+    600,  // 5: Wilson condensation dome
+    650,  // 6: High-altitude pileus ice-cap dome
   ];
   const totalVoxels = counts.reduce((a, b) => a + b, 0);
 
@@ -493,7 +536,7 @@ export function createDetonationSystem(
   instGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
   instGeo.setAttribute('aRole', new THREE.InstancedBufferAttribute(roles, 1));
   instGeo.instanceCount = totalVoxels;
-  instGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 14000, 0), 95000);
+  instGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 32000, 0), 140000);
 
   const cloudUniforms = {
     uTime: { value: -3.0 },
@@ -503,6 +546,8 @@ export function createDetonationSystem(
     uEarlyRadius: { value: 0 },
     uTorusMorph: { value: 0 },
     uAnvilFactor: { value: 0 },
+    uMushroomFactor: { value: 1.0 },
+    uPileusFactor: { value: 0 },
     uVortexAngle: { value: 0 },
     uStemFactor: { value: 0 },
     uStemRadiusBase: { value: 0 },
@@ -592,12 +637,14 @@ export function createDetonationSystem(
 
       void main() {
         vec3 N = normalize(vNormalW);
-        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float vLen = length(toCam);
+        vec3 V = vLen > 0.001 ? toCam / vLen : vec3(0.0, 0.0, 1.0);
         float gran = plasmaNoise(vLocalPos * 4.2);
         float limb = pow(max(0.05, abs(dot(N, V))), 0.45);
         float cell = clamp(0.68 + gran * 0.45, 0.25, 1.35);
         vec3 hotCol = mix(vec3(1.0, 0.52, 0.14), uFlashColor, clamp(uHeat * cell, 0.0, 1.0));
-        gl_FragColor = vec4(hotCol * uBoost * (0.72 + 0.38 * limb) * cell, 1.0);
+        gl_FragColor = vec4(min(hotCol * uBoost * (0.72 + 0.38 * limb) * cell, vec3(18.0)), 1.0);
       }
     `,
   });
@@ -646,8 +693,10 @@ export function createDetonationSystem(
 
       void main() {
         vec3 N = normalize(vNormalW);
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float fresnel = pow(max(0.0, 1.0 - abs(dot(N, V))), 2.2);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float vLen = length(toCam);
+        vec3 V = vLen > 0.001 ? toCam / vLen : vec3(0.0, 0.0, 1.0);
+        float fresnel = pow(max(0.0001, 1.0 - abs(dot(N, V))), 2.2);
         float flicker = 0.82 + 0.18 * sin(vLocalPos.y * 12.0 - uTime * 9.0 + vLocalPos.x * 8.0);
         vec3 ionized = mix(uFlashColor, vec3(0.62, 0.44, 1.0), clamp(uVioletGlow * 1.15, 0.0, 0.75));
         float a = fresnel * flicker * uIntensity;
@@ -662,9 +711,9 @@ export function createDetonationSystem(
   group.add(coronaMesh);
 
   // =========================================================================
-  // 1d. INCANDESCENT RISING EMBERS & PLASMA SPARKS (1,400 Points)
+  // 1d. INCANDESCENT RISING EMBERS & PLASMA SPARKS (550 Points)
   // =========================================================================
-  const emberCount = 1400;
+  const emberCount = 550;
   const emberGeo = new THREE.BufferGeometry();
   const emberSeedPos = new Float32Array(emberCount * 3);
   const emberSeeds = new Float32Array(emberCount * 4);
@@ -688,8 +737,10 @@ export function createDetonationSystem(
     uCapCenterY: { value: 50 },
     uStemTopY: { value: 40 },
     uStemRadiusWaist: { value: 40 },
+    uMushroomFactor: { value: 1 },
+    uDriftX: { value: 0 },
     uCoreHeat: { value: 1 },
-    uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
+    uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1 },
   };
   const emberMat = new THREE.ShaderMaterial({
     uniforms: emberUniforms,
@@ -703,6 +754,8 @@ export function createDetonationSystem(
       uniform float uCapCenterY;
       uniform float uStemTopY;
       uniform float uStemRadiusWaist;
+      uniform float uMushroomFactor;
+      uniform float uDriftX;
       uniform float uCoreHeat;
       uniform float uPixelRatio;
       varying float vLife;
@@ -711,24 +764,27 @@ export function createDetonationSystem(
       void main() {
         float phase = fract(aEmberSeed.y + uTime * (0.14 + 0.18 * aEmberSeed.w));
         float az = aEmberSeed.x * 6.2831853 + phase * (3.2 + aEmberSeed.z * 2.5);
-        float inCap = step(0.55, aEmberSeed.z);
+        float inCap = step(0.45, aEmberSeed.z);
+        float colRad = mix(uCapRadius * (0.28 + 0.65 * aEmberSeed.w), uStemRadiusWaist * (0.45 + 0.75 * aEmberSeed.w), uMushroomFactor);
         float rad = mix(
-          uStemRadiusWaist * (0.45 + 0.75 * aEmberSeed.w),
-          uCapRadius * (0.35 + 0.75 * phase),
+          colRad,
+          uCapRadius * (0.28 + 0.68 * phase),
           inCap
         );
+        float colTop = mix(max(12.0, uCapCenterY), max(30.0, uStemTopY * 1.05), uMushroomFactor);
         float y = mix(
-          phase * max(30.0, uStemTopY * 1.05),
-          uCapCenterY + (phase - 0.35) * uCapRadius * 0.85,
+          phase * colTop,
+          uCapCenterY + (phase - 0.42) * uCapRadius * 0.88,
           inCap
         );
-        vec3 wp = vec3(cos(az) * rad, max(1.0, y), sin(az) * rad);
-        vLife = smoothstep(0.0, 0.15, phase) * (1.0 - smoothstep(0.75, 1.0, phase));
+        float dx = mix(uDriftX * phase, uDriftX, inCap);
+        vec3 wp = vec3(cos(az) * rad + dx, max(1.0, y), sin(az) * rad);
+        vLife = smoothstep(0.0, 0.15, phase) * (1.0 - smoothstep(0.75, 1.0, phase)) * smoothstep(0.03, 0.22, uCoreHeat);
         vHeat = clamp(uCoreHeat * (0.8 + 0.5 * aEmberSeed.w), 0.15, 1.25);
 
         vec4 mv = viewMatrix * vec4(wp, 1.0);
         gl_Position = projectionMatrix * mv;
-        gl_PointSize = clamp((1600.0 / max(20.0, -mv.z)) * (0.8 + 1.4 * aEmberSeed.w) * uPixelRatio, 1.5, 10.0);
+        gl_PointSize = clamp((1300.0 / max(20.0, -mv.z)) * (0.7 + 1.1 * aEmberSeed.w) * uPixelRatio, 1.5, 7.5);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -737,10 +793,10 @@ export function createDetonationSystem(
       void main() {
         vec2 c = gl_PointCoord - 0.5;
         float d = length(c);
-        if (d > 0.5) discard;
+        if (d > 0.5 || vLife <= 0.005) discard;
         float glow = exp(-d * d * 12.0) * vLife;
         vec3 col = mix(vec3(1.0, 0.38, 0.06), vec3(1.0, 0.92, 0.65), clamp(vHeat - 0.35, 0.0, 1.0));
-        gl_FragColor = vec4(col * glow * 1.6, glow);
+        gl_FragColor = vec4(col * glow * 1.45, glow);
       }
     `,
   });
@@ -886,8 +942,141 @@ export function createDetonationSystem(
   group.add(glareMesh);
 
   // =========================================================================
-  // 4. DETERMINISTIC SITE PYROLYSIS SMOKE & SHOCK-IMPACT DUST BURSTS (YIELD-SCALED)
+  // 4. TRANSLUCENT SHOCKWAVE HAZE & SITE PYROLYSIS SMOKE PARTICLES
+  //    (2,200 soft translucent haze particles scaled cleanly to yield)
   // =========================================================================
+  const shockHazeCount = 2200;
+  const shockHazeGeo = new THREE.BufferGeometry();
+  const shPos = new Float32Array(shockHazeCount * 3);
+  const shSeed = new Float32Array(shockHazeCount * 4);
+  for (let i = 0; i < shockHazeCount; i++) {
+    shPos[i * 3] = 0;
+    shPos[i * 3 + 1] = 0;
+    shPos[i * 3 + 2] = 0;
+    shSeed[i * 4] = rand();
+    shSeed[i * 4 + 1] = rand();
+    shSeed[i * 4 + 2] = rand();
+    shSeed[i * 4 + 3] = rand();
+  }
+  shockHazeGeo.setAttribute('position', new THREE.BufferAttribute(shPos, 3));
+  shockHazeGeo.setAttribute('aSeed', new THREE.BufferAttribute(shSeed, 4));
+  shockHazeGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 120, 0), 80000);
+  disposableGeos.push(shockHazeGeo);
+
+  const shockHazeUniforms = {
+    uTime: { value: 0 },
+    uShockRadius: { value: 0 },
+    uEarlyRadius: { value: 0 },
+    uMaxMachDust: { value: 1800 },
+    uBaseSurgeAlpha: { value: 0 },
+    uShockAlpha: { value: 0 },
+    uValleyMode: { value: isValley ? 1.0 : 0.0 },
+    uDawnProgress: { value: 0 },
+    uFlashIntensity: { value: 0 },
+    uFlashColor: { value: new THREE.Color(1, 0.96, 0.88) },
+    uFogHorizonWest: { value: new THREE.Color(0x1f283a) },
+    uFogHorizonEast: { value: new THREE.Color(0x6e4738) },
+    uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1 },
+    uViewportH: { value: typeof window !== 'undefined' ? window.innerHeight : 900 },
+  };
+
+  const shockHazeMat = new THREE.ShaderMaterial({
+    uniforms: shockHazeUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    vertexShader: /* glsl */ `
+      attribute vec4 aSeed;
+      uniform float uTime;
+      uniform float uShockRadius;
+      uniform float uEarlyRadius;
+      uniform float uMaxMachDust;
+      uniform float uBaseSurgeAlpha;
+      uniform float uShockAlpha;
+      uniform float uPixelRatio;
+      uniform float uViewportH;
+      varying float vAlpha;
+      varying float vDist;
+      varying float vHeightNorm;
+      varying float vShade;
+      varying vec3 vWorldPos;
+
+      void main() {
+        float az = aSeed.x * 6.2831853 + (aSeed.w - 0.5) * 0.25;
+        float distFade = 1.0 - smoothstep(uMaxMachDust * 0.35, uMaxMachDust, uShockRadius);
+        float lag = mix(0.72, 0.995, pow(max(0.0001, aSeed.z), 0.65));
+        float r = max(uEarlyRadius * 0.88, uShockRadius * lag);
+        float swirl = sin(az * 7.0 + aSeed.z * 9.0 + uTime * 0.8) * (3.0 + r * 0.012);
+        float hazeH = clamp(r * 0.048, 2.0, 34.0) * (0.25 + 0.75 * (1.0 - smoothstep(0.84, 1.0, lag)));
+        float y = 0.8 + pow(max(0.0001, aSeed.y), 1.4) * hazeH;
+
+        vec3 wp = vec3(cos(az) * (r + swirl), y, sin(az) * (r + swirl));
+        vWorldPos = wp;
+        vHeightNorm = aSeed.y;
+        vShade = aSeed.w;
+
+        float wakeFade = smoothstep(0.72, 0.88, lag) * (1.0 - smoothstep(0.96, 1.0, lag));
+        vAlpha = distFade * wakeFade * clamp(uBaseSurgeAlpha * 0.42 + uShockAlpha * 0.55, 0.0, 1.0) * 0.22;
+
+        if (vAlpha <= 0.004) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          gl_PointSize = 0.0;
+          return;
+        }
+
+        vec4 mv = viewMatrix * vec4(wp, 1.0);
+        vDist = -mv.z;
+        gl_Position = projectionMatrix * mv;
+
+        float worldSize = clamp(r * 0.009, 1.8, 16.0) * (0.6 + 0.7 * aSeed.w);
+        gl_PointSize = clamp((worldSize * uViewportH * 0.92 / max(10.0, -mv.z)) * uPixelRatio, 1.5, 34.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uValleyMode;
+      uniform float uDawnProgress;
+      uniform float uFlashIntensity;
+      uniform vec3 uFlashColor;
+      uniform vec3 uFogHorizonWest;
+      uniform vec3 uFogHorizonEast;
+      varying float vAlpha;
+      varying float vDist;
+      varying float vHeightNorm;
+      varying float vShade;
+      varying vec3 vWorldPos;
+
+      void main() {
+        if (vAlpha <= 0.004) discard;
+        vec2 c = gl_PointCoord - 0.5;
+        float r = length(c) * 2.0;
+        if (r > 1.0) discard;
+        float puff = exp(-r * r * 3.8) * (1.0 - smoothstep(0.50, 1.0, r));
+
+        vec3 dustA = mix(vec3(0.58, 0.48, 0.39), vec3(0.38, 0.37, 0.35), uValleyMode);
+        vec3 dustB = mix(vec3(0.82, 0.74, 0.64), vec3(0.64, 0.64, 0.62), uValleyMode);
+        vec3 col = mix(dustA, dustB, vHeightNorm * 0.65 + vShade * 0.35);
+
+        float amb = mix(0.42, 0.70, uDawnProgress);
+        col *= amb + uFlashColor * uFlashIntensity * 0.72;
+
+        vec3 toCam = vWorldPos - cameraPosition;
+        float cLen = length(toCam);
+        vec3 viewDir = cLen > 0.001 ? toCam / cLen : vec3(0.0, 0.0, -1.0);
+        vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
+        float fogAmt = clamp(1.0 - exp(-pow(max(0.0001, vDist) / 46000.0, 1.48)), 0.0, 0.88);
+        col = mix(col, fogCol, fogAmt);
+
+        gl_FragColor = vec4(max(vec3(0.0), col), clamp(puff * vAlpha, 0.0, 0.45));
+      }
+    `,
+  });
+  disposableMats.push(shockHazeMat);
+  const shockHazePoints = new THREE.Points(shockHazeGeo, shockHazeMat);
+  shockHazePoints.frustumCulled = false;
+  shockHazePoints.renderOrder = 4;
+  shockHazePoints.visible = false;
+  group.add(shockHazePoints);
+
   interface DustPuff {
     cx: number;
     cy: number;
@@ -901,8 +1090,6 @@ export function createDetonationSystem(
     color: THREE.Color;
     isPyrolysis: boolean;
     distanceM: number;
-    baseBurstSpeed: number;
-    basePuffScale: number;
     pyroJitter: number;
     burstJitter: number;
     enabled: boolean;
@@ -922,46 +1109,42 @@ export function createDetonationSystem(
     for (let i = 0; i < pyroCount; i++) {
       puffs.push({
         cx: site.x + (rand() - 0.5) * spread * 0.7,
-        cy: gy + 1.5 + rand() * 4.0,
+        cy: gy + 1.2 + rand() * 3.5,
         cz: site.z + (rand() - 0.5) * spread * 0.7,
-        vx: (rand() - 0.5) * 1.2 + ox * 0.6,
-        vy: 1.8 + rand() * 3.5,
-        vz: (rand() - 0.5) * 1.2 + oz * 0.6,
+        vx: (rand() - 0.5) * 1.4 + ox * 0.7,
+        vy: 1.4 + rand() * 2.8,
+        vz: (rand() - 0.5) * 1.4 + oz * 0.7,
         startT: 0.2,
-        duration: 1.2 + rand() * 1.6,
-        maxSize: (1.2 + rand() * 2.2) * puffScale,
-        color: new THREE.Color(0xd8d6d0),
+        duration: 1.6 + rand() * 2.2,
+        maxSize: (1.4 + rand() * 2.0) * puffScale,
+        color: new THREE.Color(0xd2d0ca),
         isPyrolysis: true,
         distanceM: site.distanceM,
-        baseBurstSpeed: burstSpeed,
-        basePuffScale: puffScale,
         pyroJitter: rand(),
         burstJitter: rand(),
         enabled: true,
       });
     }
     for (let i = 0; i < burstCount; i++) {
-      const ang = (rand() - 0.5) * 1.4;
+      const ang = (rand() - 0.5) * 1.5;
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
       const dx = ox * ca - oz * sa;
       const dz = ox * sa + oz * ca;
-      const spd = burstSpeed * (0.25 + rand() * 0.95);
+      const spd = burstSpeed * (0.22 + rand() * 0.85);
       puffs.push({
         cx: site.x + (rand() - 0.5) * spread,
-        cy: gy + 0.8 + rand() * 3.2,
+        cy: gy + 0.6 + rand() * 2.8,
         cz: site.z + (rand() - 0.5) * spread,
         vx: dx * spd,
-        vy: (2.0 + rand() * 7.5) * puffScale,
+        vy: (1.2 + rand() * 4.5) * puffScale,
         vz: dz * spd,
         startT: 1.0,
-        duration: 4.5 + rand() * 7.5,
-        maxSize: (2.8 + rand() * 6.2) * puffScale,
-        color: new THREE.Color(isValley ? (rand() > 0.45 ? 0x6f685f : 0x56524c) : rand() > 0.45 ? 0x9c8771 : 0x7e6b58),
+        duration: 5.0 + rand() * 7.5,
+        maxSize: (2.2 + rand() * 3.8) * puffScale,
+        color: new THREE.Color(isValley ? (rand() > 0.45 ? 0x736c63 : 0x5c5852) : rand() > 0.45 ? 0x9b8670 : 0x7e6b58),
         isPyrolysis: false,
         distanceM: site.distanceM,
-        baseBurstSpeed: burstSpeed,
-        basePuffScale: puffScale,
         pyroJitter: rand(),
         burstJitter: rand(),
         enabled: true,
@@ -969,25 +1152,80 @@ export function createDetonationSystem(
     }
   };
 
-  addSitePuffs(SITES.jumbo, 45, 220, 16, 26, 1.35);
-  addSitePuffs(SITES.sheds, 95, 320, 26, 22, 1.45);
-  addSitePuffs(SITES.town, 110, 340, 52, 26, 1.55);
-  addSitePuffs(SITES.ranch, 0, 160, 32, 11, 1.15);
-  addSitePuffs(SITES.s10000, 0, 85, 28, 7, 0.85);
+  addSitePuffs(SITES.jumbo, 85, 380, 18, 22, 1.0);
+  addSitePuffs(SITES.sheds, 140, 480, 28, 20, 1.05);
+  addSitePuffs(SITES.town, 160, 520, 56, 22, 1.1);
+  addSitePuffs(SITES.ranch, 40, 240, 34, 11, 0.9);
+  addSitePuffs(SITES.weststop, 30, 160, 26, 9, 0.85);
+  addSitePuffs(SITES.northsiding, 30, 160, 26, 9, 0.85);
+  addSitePuffs(SITES.s10000, 0, 120, 30, 7, 0.75);
 
-  const puffMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  disposableMats.push(puffMat);
-  const puffMesh = new THREE.InstancedMesh(boxGeo, puffMat, puffs.length);
-  puffMesh.frustumCulled = false;
-  puffMesh.visible = false;
-  const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+  const siteHazeGeo = new THREE.BufferGeometry();
+  const sitePosArr = new Float32Array(puffs.length * 3);
+  const siteColArr = new Float32Array(puffs.length * 3);
+  const siteParamArr = new Float32Array(puffs.length * 2); // x = worldSize, y = alpha
   for (let i = 0; i < puffs.length; i++) {
-    puffMesh.setMatrixAt(i, zeroMat);
-    puffMesh.setColorAt(i, puffs[i].color);
+    siteColArr[i * 3] = puffs[i].color.r;
+    siteColArr[i * 3 + 1] = puffs[i].color.g;
+    siteColArr[i * 3 + 2] = puffs[i].color.b;
   }
-  puffMesh.instanceMatrix.needsUpdate = true;
-  if (puffMesh.instanceColor) puffMesh.instanceColor.needsUpdate = true;
-  group.add(puffMesh);
+  const sitePosAttr = new THREE.BufferAttribute(sitePosArr, 3);
+  sitePosAttr.setUsage(THREE.DynamicDrawUsage);
+  const siteParamAttr = new THREE.BufferAttribute(siteParamArr, 2);
+  siteParamAttr.setUsage(THREE.DynamicDrawUsage);
+  siteHazeGeo.setAttribute('position', sitePosAttr);
+  siteHazeGeo.setAttribute('aColor', new THREE.BufferAttribute(siteColArr, 3));
+  siteHazeGeo.setAttribute('aParam', siteParamAttr);
+  siteHazeGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 60, 0), 30000);
+  disposableGeos.push(siteHazeGeo);
+
+  const siteHazeUniforms = {
+    uLightTint: { value: new THREE.Color(1, 1, 1) },
+    uPixelRatio: shockHazeUniforms.uPixelRatio,
+    uViewportH: shockHazeUniforms.uViewportH,
+  };
+  const siteHazeMat = new THREE.ShaderMaterial({
+    uniforms: siteHazeUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    vertexShader: /* glsl */ `
+      attribute vec3 aColor;
+      attribute vec2 aParam;
+      uniform float uPixelRatio;
+      uniform float uViewportH;
+      varying vec3 vColor;
+      varying float vAlpha;
+
+      void main() {
+        vColor = aColor;
+        vAlpha = aParam.y;
+        vec4 mv = viewMatrix * modelMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = clamp((aParam.x * uViewportH * 0.95 / max(6.0, -mv.z)) * uPixelRatio, 1.5, 48.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uLightTint;
+      varying vec3 vColor;
+      varying float vAlpha;
+
+      void main() {
+        if (vAlpha <= 0.005) discard;
+        vec2 c = gl_PointCoord - 0.5;
+        float r = length(c) * 2.0;
+        if (r > 1.0) discard;
+        float soft = exp(-r * r * 3.4) * (1.0 - smoothstep(0.5, 1.0, r));
+        gl_FragColor = vec4(vColor * uLightTint, soft * vAlpha);
+      }
+    `,
+  });
+  disposableMats.push(siteHazeMat);
+  const siteHazePoints = new THREE.Points(siteHazeGeo, siteHazeMat);
+  siteHazePoints.frustumCulled = false;
+  siteHazePoints.renderOrder = 4;
+  siteHazePoints.visible = false;
+  group.add(siteHazePoints);
 
   const setYield = (yieldKt: number) => {
     for (let i = 0; i < puffs.length; i++) {
@@ -1008,6 +1246,7 @@ export function createDetonationSystem(
   const _scale = new THREE.Vector3();
   const _quat = new THREE.Quaternion();
   const _mat = new THREE.Matrix4();
+  const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
   const _ropeCol = new THREE.Color();
 
   const update = (
@@ -1026,7 +1265,8 @@ export function createDetonationSystem(
       emberPoints.visible = false;
       ropeMesh.visible = false;
       shockMesh.visible = false;
-      puffMesh.visible = false;
+      shockHazePoints.visible = false;
+      siteHazePoints.visible = false;
       glareMesh.visible = false;
       return;
     }
@@ -1039,6 +1279,8 @@ export function createDetonationSystem(
     cloudUniforms.uEarlyRadius.value = blast.earlyFireballRadius;
     cloudUniforms.uTorusMorph.value = blast.torusMorph;
     cloudUniforms.uAnvilFactor.value = blast.anvilFactor;
+    cloudUniforms.uMushroomFactor.value = blast.mushroomFactor;
+    cloudUniforms.uPileusFactor.value = blast.pileusFactor;
     cloudUniforms.uVortexAngle.value = blast.vortexAngle;
     cloudUniforms.uStemFactor.value = blast.stemFactor;
     cloudUniforms.uStemRadiusBase.value = blast.stemRadiusBase;
@@ -1065,7 +1307,14 @@ export function createDetonationSystem(
     cloudUniforms.uFogHorizonEast.value.copy(fogEast);
     cloudUniforms.uFogZenith.value.copy(fogZenith);
 
-    const shearX = smoothstep(1400, 12000, blast.capCenterY) * Math.max(280, blast.capRadius * 0.14);
+    const subPlume = 1.0 - blast.mushroomFactor;
+    const subDriftX = subPlume * smoothstep(4.0, 85.0, t) * blast.capRadius * 0.24;
+    const shearX =
+      subDriftX +
+      blast.mushroomFactor *
+        smoothstep(1400, 42000, blast.capCenterY) *
+        Math.max(180, blast.capRadius * 0.16) *
+        (0.35 + 0.65 * smoothstep(20, 400, t));
 
     // Fireball-local optical glare
     const glareVis = blast.luminosity > 0.015;
@@ -1089,7 +1338,7 @@ export function createDetonationSystem(
     if (plugVis) {
       const fade = 1.0 - smoothstep(1.2, 3.6, t);
       const rPlug = blast.capRadius * 0.72 * fade;
-      innerCoreSphere.position.set(shearX * 0.25, Math.max(rPlug * 0.15, blast.capCenterY), 0);
+      innerCoreSphere.position.set(shearX * 0.5, Math.max(rPlug * 0.15, blast.capCenterY), 0);
       innerCoreSphere.scale.set(rPlug, rPlug * 0.78, rPlug);
       coreUniforms.uTime.value = t;
       coreUniforms.uHeat.value = blast.coreHeat;
@@ -1102,7 +1351,7 @@ export function createDetonationSystem(
     coronaMesh.visible = coronaVis;
     if (coronaVis) {
       const rCor = blast.capRadius * 1.14;
-      coronaMesh.position.set(shearX * 0.35, Math.max(rCor * 0.2, blast.capCenterY), 0);
+      coronaMesh.position.set(shearX * 0.55, Math.max(rCor * 0.2, blast.capCenterY), 0);
       coronaMesh.scale.set(rCor, rCor * mixY(blast.torusMorph), rCor);
       coronaUniforms.uTime.value = t;
       coronaUniforms.uIntensity.value = clamp(blast.luminosity * 0.42, 0, 0.75) * (1.0 - smoothstep(8.0, 18.0, t));
@@ -1111,14 +1360,17 @@ export function createDetonationSystem(
     }
 
     // Incandescent Rising Embers & Sparks
-    const embersVis = t > 0.02 && t < 75.0 && blast.coreHeat > 0.03;
+    const embersVis = t > 0.02 && t < 65.0 && blast.coreHeat > 0.03;
     emberPoints.visible = embersVis;
     if (embersVis) {
       emberUniforms.uTime.value = t;
       emberUniforms.uCapRadius.value = blast.capRadius;
       emberUniforms.uCapCenterY.value = blast.capCenterY;
       emberUniforms.uStemTopY.value = blast.stemTopY;
-      emberUniforms.uStemRadiusWaist.value = Math.max(25, blast.stemRadiusWaist);
+      emberUniforms.uStemRadiusWaist.value =
+        blast.mushroomFactor > 0.1 ? Math.max(18, blast.stemRadiusWaist) : Math.max(4, blast.capRadius * 0.45);
+      emberUniforms.uMushroomFactor.value = blast.mushroomFactor;
+      emberUniforms.uDriftX.value = subDriftX;
       emberUniforms.uCoreHeat.value = blast.coreHeat;
     }
 
@@ -1169,9 +1421,33 @@ export function createDetonationSystem(
       shockMesh.visible = false;
     }
 
-    // Site pyrolysis smoke & impact dust bursts
+    // Translucent Shockwave-Trailing Smoke Haze Particles
+    const maxMachDust = clamp(1600 * Math.cbrt(Math.max(0.001, blast.yieldKt) / YIELD_KT), 320, 4800);
+    const hasShockHaze =
+      blast.shockRadius > 16 &&
+      blast.shockRadius < maxMachDust &&
+      (blast.baseSurgeAlpha > 0.008 || blast.shockAlpha > 0.005);
+    shockHazePoints.visible = hasShockHaze;
+    if (hasShockHaze) {
+      shockHazeUniforms.uTime.value = t;
+      shockHazeUniforms.uShockRadius.value = blast.shockRadius;
+      shockHazeUniforms.uEarlyRadius.value = blast.earlyFireballRadius;
+      shockHazeUniforms.uMaxMachDust.value = maxMachDust;
+      shockHazeUniforms.uBaseSurgeAlpha.value = blast.baseSurgeAlpha;
+      shockHazeUniforms.uShockAlpha.value = blast.shockAlpha;
+      shockHazeUniforms.uDawnProgress.value = dawnProgress;
+      shockHazeUniforms.uFlashIntensity.value = blast.flashIntensity;
+      shockHazeUniforms.uFlashColor.value.setRGB(blast.flashRGB[0], blast.flashRGB[1], blast.flashRGB[2]);
+      shockHazeUniforms.uFogHorizonWest.value.copy(fogWest);
+      shockHazeUniforms.uFogHorizonEast.value.copy(fogEast);
+      if (typeof window !== 'undefined') {
+        shockHazeUniforms.uViewportH.value = window.innerHeight;
+      }
+    }
+
+    // Site pyrolysis smoke & impact haze plumes (translucent particles)
     const lit = clamp(0.42 + dawnProgress * 0.22 + blast.flashIntensity * 1.15, 0.35, 1.85);
-    puffMat.color.setRGB(
+    siteHazeUniforms.uLightTint.value.setRGB(
       lit * (0.85 + blast.flashRGB[0] * 0.25),
       lit * (0.85 + blast.flashRGB[1] * 0.22),
       lit * (0.90 + blast.flashRGB[2] * 0.18)
@@ -1180,31 +1456,28 @@ export function createDetonationSystem(
     for (let i = 0; i < puffs.length; i++) {
       const p = puffs[i];
       if (!p.enabled) {
-        puffMesh.setMatrixAt(i, zeroMat);
+        siteParamArr[i * 2 + 1] = 0;
         continue;
       }
       const age = t - p.startT;
       if (age <= 0 || age >= p.duration) {
-        puffMesh.setMatrixAt(i, zeroMat);
+        siteParamArr[i * 2 + 1] = 0;
         continue;
       }
       anyPuff = true;
       const u = age / p.duration;
       const dragT = p.isPyrolysis ? age : (1 - Math.exp(-age * 0.52)) / 0.52;
-      _pos.set(
-        p.cx + p.vx * dragT,
-        Math.max(p.cy, p.cy + p.vy * dragT),
-        p.cz + p.vz * dragT
-      );
-      const grow = smoothstep(0.0, 0.22, u) * (1.0 - smoothstep(0.52, 1.0, u));
-      const sz = p.maxSize * grow;
-      _scale.set(sz, sz * (p.isPyrolysis ? 1.35 : 0.85), sz);
-      _mat.compose(_pos, _quat, _scale);
-      puffMesh.setMatrixAt(i, _mat);
+      sitePosArr[i * 3] = p.cx + p.vx * dragT;
+      sitePosArr[i * 3 + 1] = Math.max(p.cy, p.cy + p.vy * dragT);
+      sitePosArr[i * 3 + 2] = p.cz + p.vz * dragT;
+      const grow = smoothstep(0.0, 0.22, u) * (1.0 - smoothstep(0.45, 1.0, u));
+      siteParamArr[i * 2] = p.maxSize * (0.65 + 0.75 * u);
+      siteParamArr[i * 2 + 1] = grow * (p.isPyrolysis ? 0.38 : 0.44);
     }
-    puffMesh.visible = anyPuff;
+    siteHazePoints.visible = anyPuff;
     if (anyPuff) {
-      puffMesh.instanceMatrix.needsUpdate = true;
+      sitePosAttr.needsUpdate = true;
+      siteParamAttr.needsUpdate = true;
     }
   };
 

@@ -12,6 +12,9 @@ import {
   MAP_OPTIONS,
   MapId,
   NukeYieldId,
+  RECORDING_CAMERAS,
+  RecCameraId,
+  RecordingCameraDef,
   SITES,
   TIME_MAX,
   TIME_MIN,
@@ -26,8 +29,15 @@ import {
   lerp,
   smoothstep,
 } from './physics';
-import { PEOPLE_CATALOG, PeopleSystem, createPeopleSystem } from './people';
-import { StructuresSystem, createStructuresSystem } from './structures';
+import {
+  CasualtySummary,
+  PEOPLE_CATALOG,
+  PersonRuntimeState,
+  PersonStatus,
+  PeopleSystem,
+  createPeopleSystem,
+} from './people';
+import { StructuresSystem, createStructuresSystem, getB29OrbitPose } from './structures';
 import { TerrainSystem, createTerrainSystem, getTerrainHeight } from './terrain';
 import { TownSystem, createTownSystem } from './town';
 
@@ -101,17 +111,104 @@ const TRINITY_FILM_SHADER = {
       float vig = 1.0 - dot(v, v) * uVignette * 2.1;
       mapped *= clamp(vig, 0.45, 1.0);
 
-      // Subtle luminance-weighted archival 1945 film grain
+      // Linear -> sRGB output encoding (guard pow against <= 0.0)
+      mapped = pow(max(vec3(0.00001), clamp(mapped, 0.0, 1.0)), vec3(1.0 / 2.2));
+
+      // Subtle luminance-weighted archival 1945 film grain applied post-gamma so blacks never speckle
       float g = (hash12(gl_FragCoord.xy + vec2(uGrainTime * 17.3, uGrainTime * 31.7)) - 0.5);
       float lum = dot(mapped, vec3(0.299, 0.587, 0.114));
-      mapped += g * uGrainAmount * (0.45 + 0.55 * (1.0 - lum));
-
-      // Linear -> sRGB output encoding
-      mapped = pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
+      mapped = clamp(mapped + g * uGrainAmount * 0.65 * (0.45 + 0.55 * (1.0 - lum)), 0.0, 1.0);
       gl_FragColor = vec4(mapped, 1.0);
     }
   `,
 };
+
+const REC_CRT_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const REC_CRT_FRAG = /* glsl */ `
+  uniform sampler2D tDiffuse;
+  uniform vec2 uRes;
+  uniform float uWallTime;
+  uniform float uExposure;
+  uniform float uStaticLevel;
+  uniform float uSyncRoll;
+  uniform float uMonochrome;
+  uniform float uSignalLost;
+  uniform float uEmpBurst;
+  varying vec2 vUv;
+
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  vec3 acesFilm(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  }
+
+  void main() {
+    vec2 uv = vUv;
+    float tick = floor(uWallTime * 28.0);
+
+    // Horizontal analog sync jitter & vertical roll tear during shockwave / EMP
+    float lineIdx = floor(uv.y * uRes.y);
+    float lineNoise = hash12(vec2(lineIdx, tick));
+    float tear = (lineNoise - 0.5) * uSyncRoll * 0.11;
+    float rollUvY = fract(uv.y + uSyncRoll * sin(uWallTime * 19.0) * 0.06);
+    vec2 qUv = (floor(vec2(fract(uv.x + tear), rollUvY) * uRes) + 0.5) / uRes;
+
+    vec3 col = vec3(0.0);
+    if (uSignalLost < 0.5) {
+      vec3 hdr = texture2D(tDiffuse, qUv).rgb * uExposure;
+      col = acesFilm(hdr);
+      col = pow(max(vec3(0.00001), clamp(col, 0.0, 1.0)), vec3(1.0 / 2.2));
+      if (uMonochrome > 0.5) {
+        float lum = dot(col, vec3(0.299, 0.587, 0.114));
+        // Archival 1945 silver-gelatin contrast & subtle warm selenium tint
+        lum = smoothstep(0.03, 0.96, pow(max(0.0001, lum), 0.92));
+        col = vec3(lum * 0.98, lum * 0.96, lum * 0.90);
+      }
+      // Subtle EMP horizontal white bar flash
+      if (uEmpBurst > 0.02) {
+        float bar = smoothstep(0.65, 1.0, hash12(vec2(lineIdx * 0.5, tick * 1.7)));
+        col = mix(col, vec3(0.95, 0.98, 1.0), bar * uEmpBurst * 0.72);
+      }
+    }
+
+    // Coarse pixelized TV/CRT snow static & horizontal interference bands
+    vec2 snowCell = floor(uv * uRes * 0.85);
+    float snow = hash12(snowCell + vec2(tick * 13.7, tick * 29.3));
+    float band = smoothstep(0.82, 1.0, hash12(vec2(floor(uv.y * 42.0), tick * 3.1)));
+    float snowMix = clamp(uStaticLevel * (0.42 + 0.45 * band), 0.0, 1.0);
+    vec3 snowCol = vec3(snow * 0.85 + band * 0.2);
+
+    if (uSignalLost > 0.5) {
+      col = vec3(snow * 0.72 + band * 0.24) * vec3(0.88, 0.92, 0.96);
+    } else {
+      col = mix(col, snowCol, snowMix * (0.35 + 0.65 * snow));
+    }
+
+    // CRT scanlines & subtle corner vignette
+    float scan = 0.86 + 0.14 * sin(uv.y * uRes.y * 3.14159 * 2.0);
+    vec2 v = uv - 0.5;
+    float vig = clamp(1.0 - dot(v, v) * 0.78, 0.48, 1.0);
+    col *= scan * vig;
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
 
 export interface ProjectedPin {
   id: string;
@@ -127,6 +224,7 @@ export interface ProjectedPin {
 export interface HoveredPerson {
   id: string;
   name: string;
+  status: PersonStatus;
   x: number;
   y: number;
 }
@@ -158,7 +256,19 @@ export interface HudSnapshot {
   possessedId: string | null;
   possessedName: string | null;
   possessedSite: string | null;
+  possessedStatus: PersonStatus | null;
+  possessedCause: string | null;
   hoveredPerson: HoveredPerson | null;
+  casualties: CasualtySummary;
+  peopleStates: Record<string, PersonRuntimeState>;
+
+  // Archival low-resolution recording cameras
+  activeRecCamId: RecCameraId | null;
+  recSignalLost: boolean;
+  recStaticLevel: number;
+  pipEnabled: boolean;
+  pipCamId: RecCameraId;
+  pipSignalLost: boolean;
 
   mapId: MapId;
   mapLabel: string;
@@ -178,7 +288,28 @@ interface CameraPreset {
   isAuto?: boolean;
 }
 
+function detectSoftwareGl(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    const gl = (probe.getContext('webgl2') || probe.getContext('webgl')) as
+      | WebGL2RenderingContext
+      | WebGLRenderingContext
+      | null;
+    if (!gl) return false;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? '') : '';
+    const vendor = ext ? String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) ?? '') : '';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /swiftshader|llvmpipe|softpipe|mesa offscreen|microsoft basic render/i.test(
+      `${vendor} ${renderer}`
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class TrinityEngine {
+  private readonly isSoftwareGl: boolean;
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -260,11 +391,27 @@ export class TrinityEngine {
   private _desiredAutoTarget = new THREE.Vector3();
   private _eyePos = new THREE.Vector3();
   private _lookDir = new THREE.Vector3();
+  private _recPos = new THREE.Vector3();
+  private _recDir = new THREE.Vector3();
+  private _recTarget = new THREE.Vector3();
   private _onHudUpdate: (snap: HudSnapshot) => void;
   private _onFirstInteract?: () => void;
 
+  // Low-res archival recording camera & CRT static subsystem
+  private activeRecCamId: RecCameraId | null = null;
+  private pipEnabled = false;
+  private pipCamId: RecCameraId = 'fastax';
+  private pipRect = { x: 0, y: 0, w: 0, h: 0 };
+  private recCamera: THREE.PerspectiveCamera;
+  private recRT: THREE.WebGLRenderTarget;
+  private recPostScene: THREE.Scene;
+  private recPostCamera: THREE.OrthographicCamera;
+  private recQuadGeo: THREE.PlaneGeometry;
+  private recQuadMat: THREE.ShaderMaterial;
+
   private width = 1;
   private height = 1;
+  private lastPipRenderMs = -1000;
   private resizeObserver: ResizeObserver;
 
   constructor(
@@ -278,12 +425,15 @@ export class TrinityEngine {
     this.width = Math.max(1, container.clientWidth);
     this.height = Math.max(1, container.clientHeight);
 
+    this.isSoftwareGl = detectSoftwareGl();
+
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
       stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const maxDpr = this.isSoftwareGl ? 1 : 1.5;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.setSize(this.width, this.height);
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -296,7 +446,7 @@ export class TrinityEngine {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0a1120);
 
-    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 260000);
+    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 420000);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -305,7 +455,7 @@ export class TrinityEngine {
     this.controls.zoomSpeed = 1.05;
     this.controls.panSpeed = 0.85;
     this.controls.minDistance = 6;
-    this.controls.maxDistance = 120000;
+    this.controls.maxDistance = 220000;
     this.controls.maxPolarAngle = Math.PI * 0.88;
 
     this.controls.addEventListener('start', () => {
@@ -352,9 +502,10 @@ export class TrinityEngine {
     window.addEventListener('keyup', this.onFirstPersonKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
 
-    // HDR Post-processing pipeline (Retina DPR-scaled + safe MSAA capability check)
+    // HDR Post-processing pipeline (capped DPR + safe MSAA capability check + half-res bloom)
     const dpr = this.renderer.getPixelRatio();
     const canMsaa =
+      !this.isSoftwareGl &&
       this.renderer.capabilities.isWebGL2 &&
       (this.renderer.extensions.has('EXT_color_buffer_float') ||
         this.renderer.extensions.has('EXT_color_buffer_half_float'));
@@ -363,7 +514,7 @@ export class TrinityEngine {
       Math.max(1, Math.floor(this.height * dpr)),
       {
         type: THREE.HalfFloatType,
-        samples: canMsaa ? Math.min(4, this.renderer.capabilities.maxSamples || 0) : 0,
+        samples: canMsaa ? Math.min(2, this.renderer.capabilities.maxSamples || 0) : 0,
       }
     );
     this.composer = new EffectComposer(this.renderer, rt);
@@ -372,15 +523,51 @@ export class TrinityEngine {
     this.composer.addPass(new RenderPass(this.scene, this.camera));
 
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(this.width, this.height),
+      new THREE.Vector2(
+        Math.max(1, Math.floor(this.width * 0.5)),
+        Math.max(1, Math.floor(this.height * 0.5))
+      ),
       0.24, // refined bloom strength (less glare)
       0.38, // tighter crisp optical radius
       1.48  // higher HDR threshold so only plasma/beacons bloom
     );
+    this.bloomPass.enabled = !this.isSoftwareGl;
     this.composer.addPass(this.bloomPass);
 
     this.filmPass = new ShaderPass(TRINITY_FILM_SHADER);
     this.composer.addPass(this.filmPass);
+
+    // Low-resolution archival recording camera render target & CRT static shader quad
+    this.recCamera = new THREE.PerspectiveCamera(40, 16 / 9, 0.5, 420000);
+    this.recRT = new THREE.WebGLRenderTarget(320, 180, {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+    });
+    this.recPostScene = new THREE.Scene();
+    this.recPostCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.recQuadGeo = new THREE.PlaneGeometry(2, 2);
+    this.recQuadMat = new THREE.ShaderMaterial({
+      vertexShader: REC_CRT_VERT,
+      fragmentShader: REC_CRT_FRAG,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tDiffuse: { value: this.recRT.texture },
+        uRes: { value: new THREE.Vector2(320, 180) },
+        uWallTime: { value: 0 },
+        uExposure: { value: 1.05 },
+        uStaticLevel: { value: 0.16 },
+        uSyncRoll: { value: 0 },
+        uMonochrome: { value: 1.0 },
+        uSignalLost: { value: 0.0 },
+        uEmpBurst: { value: 0.0 },
+      },
+    });
+    const recQuad = new THREE.Mesh(this.recQuadGeo, this.recQuadMat);
+    recQuad.frustumCulled = false;
+    this.recPostScene.add(recQuad);
 
     this.presets = this.buildPresets();
 
@@ -461,14 +648,15 @@ export class TrinityEngine {
     this.height = Math.max(1, this.container.clientHeight);
     this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const maxDpr = this.isSoftwareGl ? 1 : 1.5;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(this.width, this.height);
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(this.width, this.height);
     this.bloomPass.resolution.set(
-      Math.max(1, Math.floor(this.width * dpr)),
-      Math.max(1, Math.floor(this.height * dpr))
+      Math.max(1, Math.floor(this.width * 0.5)),
+      Math.max(1, Math.floor(this.height * 0.5))
     );
   }
 
@@ -722,6 +910,7 @@ export class TrinityEngine {
       this.controls.target.copy(this._desiredAutoTarget);
       this.controls.update();
     }
+    this.lastPipRenderMs = -1000;
     this.pushHud(true);
   }
 
@@ -758,6 +947,7 @@ export class TrinityEngine {
       this.controls.target.copy(this._desiredAutoTarget);
       this.controls.update();
     }
+    this.lastPipRenderMs = -1000;
     this.pushHud(true);
   }
 
@@ -800,7 +990,47 @@ export class TrinityEngine {
 
     this.presets = this.buildPresets();
     this.applyPreset(this.activeVantage, true);
+    this.lastPipRenderMs = -1000;
     this.pushHud(true);
+  }
+
+  public setRecCamera(id: RecCameraId | null): void {
+    this.audio.unlock();
+    this.markInteracted();
+    if (id && this.possessedId) {
+      this.releasePerson(false);
+    }
+    this.activeRecCamId = id;
+    if (id) {
+      this.pipCamId = id;
+      this.controls.enabled = false;
+      this.hoveredPersonId = null;
+    } else {
+      this.controls.enabled = !this.possessedId;
+    }
+    this.lastPipRenderMs = -1000;
+    this.pushHud(true);
+  }
+
+  public setPipEnabled(enabled: boolean): void {
+    this.audio.unlock();
+    this.pipEnabled = enabled;
+    this.lastPipRenderMs = -1000;
+    this.pushHud(true);
+  }
+
+  public setPipCamera(id: RecCameraId): void {
+    this.audio.unlock();
+    this.pipCamId = id;
+    this.lastPipRenderMs = -1000;
+    this.pushHud(true);
+  }
+
+  public setPipViewport(leftPx: number, bottomPx: number, widthPx: number, heightPx: number): void {
+    this.pipRect.x = Math.max(0, Math.round(leftPx));
+    this.pipRect.y = Math.max(0, Math.round(bottomPx));
+    this.pipRect.w = Math.max(0, Math.round(widthPx));
+    this.pipRect.h = Math.max(0, Math.round(heightPx));
   }
 
   public toggleMute(): void {
@@ -812,6 +1042,8 @@ export class TrinityEngine {
   public setVantage(id: VantageId): void {
     this.audio.unlock();
     this.markInteracted();
+    this.activeRecCamId = null;
+    this.controls.enabled = true;
     if (this.possessedId) this.releasePerson(false);
     const instant =
       this.camera.position.distanceTo(this.presets[id].pos) > 550 ||
@@ -883,10 +1115,10 @@ export class TrinityEngine {
 
     // Gentle orbital sweep staying in the SW quadrant so the eastern dawn stays framed behind the cloud!
     const az = lerp(Math.atan2(98, -82), Math.atan2(0.85, -0.52), smoothstep(0.0, 120.0, t));
-    const alt = gzY + 13.5 + smoothstep(0.1, 4.0, t) * 45 * clamp(yScale, 0.3, 2.0) + blast.fireballTopY * 0.22;
+    const alt = gzY + 13.5 + smoothstep(0.1, 4.0, t) * 45 * clamp(yScale, 0.3, 2.0) + blast.fireballTopY * 0.24;
 
-    outPos.set(Math.cos(az) * dist, Math.min(44000, alt), Math.sin(az) * dist);
-    const lookY = lerp(gzY + 20, blast.fireballTopY * 0.46, smoothstep(0.02, 2.5, t));
+    outPos.set(Math.cos(az) * dist, Math.min(95000, alt), Math.sin(az) * dist);
+    const lookY = lerp(gzY + 20, blast.fireballTopY * 0.48, smoothstep(0.02, 2.5, t));
     outTarget.set(smoothstep(1400, 16000, lookY) * 140 * clamp(yScale, 0.4, 2.2), lookY, 0);
   }
 
@@ -896,7 +1128,87 @@ export class TrinityEngine {
   }
 
   private getCameraDistFromGZ(): number {
+    if (this.activeRecCamId) {
+      const def = RECORDING_CAMERAS.find((c) => c.id === this.activeRecCamId);
+      if (def) return def.isAerial ? Math.hypot(5940, 2400) : Math.hypot(def.pos[0], def.pos[2]);
+    }
     return Math.hypot(this.camera.position.x, this.camera.position.z);
+  }
+
+  private computeRecSignal(
+    camDef: RecordingCameraDef,
+    blast: ReturnType<typeof evaluateBlastState>,
+    yieldKt: number
+  ): {
+    distM: number;
+    arrivalS: number;
+    psi: number;
+    signalLost: boolean;
+    staticLevel: number;
+    syncRoll: number;
+    empBurst: number;
+  } {
+    const distM = camDef.isAerial ? Math.hypot(5940, 2400) : Math.hypot(camDef.pos[0], camDef.pos[2]);
+    const arrivalS = getShockArrivalTime(distM, yieldKt);
+    const psi = getPeakOverpressurePsi(distM, yieldKt);
+    const engulfed =
+      blast.detonated &&
+      distM < Math.max(blast.craterRadius * 1.05, blast.earlyFireballRadius * 1.02);
+    const overpressureKill = blast.detonated && this.simTime >= arrivalS + 0.08 && psi > camDef.armorPsi;
+    const signalLost = engulfed || overpressureKill;
+    const empBurst = blast.detonated
+      ? Math.exp(-Math.max(0, this.simTime) / 0.14) * clamp(Math.cbrt(yieldKt / 21.0), 0.4, 2.2)
+      : 0;
+    const shockDt = this.simTime - arrivalS;
+    const shockTear =
+      blast.detonated && shockDt >= 0 && shockDt < 1.8
+        ? Math.exp(-shockDt * 2.1) * clamp(psi / 6.0, 0.25, 1.0)
+        : 0;
+    const staticLevel = signalLost ? 1.0 : clamp(0.15 + empBurst * 0.55 + shockTear * 0.68, 0.15, 0.96);
+    const syncRoll = signalLost ? 0.55 : shockTear * 0.45 + empBurst * 0.22;
+    return { distM, arrivalS, psi, signalLost, staticLevel, syncRoll, empBurst };
+  }
+
+  private positionRecCamera(
+    camDef: RecordingCameraDef,
+    blast: ReturnType<typeof evaluateBlastState>,
+    yieldKt: number
+  ): void {
+    if (camDef.isAerial) {
+      getB29OrbitPose(0, this.simTime, yieldKt, this._recPos, this._recDir);
+      this._recPos.y -= 2.4;
+      this._recTarget.set(
+        camDef.lookAt[0],
+        blast.detonated ? Math.max(camDef.lookAt[1], blast.capCenterY * 0.45) : 120,
+        camDef.lookAt[2]
+      );
+    } else {
+      const gy = getTerrainHeight(camDef.pos[0], camDef.pos[2], this.activeMapId);
+      this._recPos.set(camDef.pos[0], gy + camDef.pos[1], camDef.pos[2]);
+      const trackLift =
+        camDef.id === 'fastax' || camDef.id === 'jumbo'
+          ? 0
+          : blast.detonated
+          ? blast.capCenterY * 0.34
+          : 0;
+      this._recTarget.set(camDef.lookAt[0], Math.max(camDef.lookAt[1], trackLift), camDef.lookAt[2]);
+    }
+    const dist = this._recPos.distanceTo(this._recTarget);
+    const sig = this.computeRecSignal(camDef, blast, yieldKt);
+    const shockDt = this.simTime - sig.arrivalS;
+    if (blast.detonated && shockDt >= 0 && shockDt < 1.6) {
+      const jolt = Math.exp(-shockDt * 2.8) * clamp(sig.psi * 0.08, 0.2, 2.2);
+      this._recPos.x += Math.sin(this.wallTime * 54.0) * jolt;
+      this._recPos.y += Math.cos(this.wallTime * 47.0) * jolt * 0.8;
+    }
+    this.recCamera.fov = camDef.fov;
+    this.recCamera.aspect = camDef.resW / camDef.resH;
+    this.recCamera.near = clamp(dist * 0.008, 0.4, 12.0);
+    this.recCamera.far = 420000;
+    this.recCamera.position.copy(this._recPos);
+    this.recCamera.lookAt(this._recTarget);
+    this.recCamera.updateProjectionMatrix();
+    this.recCamera.updateMatrixWorld();
   }
 
   private loop = (nowMs: number): void => {
@@ -926,16 +1238,21 @@ export class TrinityEngine {
     // 2. Evaluate exact yield-scaled blast physics
     const yieldKt = getYieldConfig(this.activeYieldId).yieldKt;
     const blast = evaluateBlastState(this.simTime, yieldKt);
-    const dawnProgress = smoothstep(-10, 180, this.simTime);
+    const dawnProgress = smoothstep(-10, 600, this.simTime);
+    const simDt = this.simTime - this.prevSimTime;
 
     if (this.possessedId) {
-      const forward = Number(this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) -
-        Number(this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown'));
-      const sideways = Number(this.heldKeys.has('KeyD')) - Number(this.heldKeys.has('KeyA'));
+      const pState = this.people.getAgentState(this.possessedId);
+      const aliveMove = pState?.status !== 'dead' && pState?.status !== 'vaporized';
+      const forward = aliveMove
+        ? Number(this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) -
+          Number(this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown'))
+        : 0;
+      const sideways = aliveMove ? Number(this.heldKeys.has('KeyD')) - Number(this.heldKeys.has('KeyA')) : 0;
       const moving = forward !== 0 || sideways !== 0;
       const norm = Math.max(1, Math.hypot(forward, sideways));
       const speed = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight') ? 2.85 : 1.55;
-      const stride = speed * rawDt / norm;
+      const stride = (speed * rawDt) / norm;
       this.people.moveControlled(
         this.possessedId,
         (-Math.sin(this.lookYaw) * forward + Math.cos(this.lookYaw) * sideways) * stride,
@@ -946,7 +1263,8 @@ export class TrinityEngine {
     }
     this.people.update(
       blast,
-      this.wallTime,
+      simDt,
+      this.playing,
       rawDt,
       dawnProgress,
       this.environment.fogWest,
@@ -994,7 +1312,8 @@ export class TrinityEngine {
       this.camera.position.z,
       this.activeMapId
     );
-    const minEyeHeight = this.possessedId ? 1.24 : 2.0;
+    const pStateEye = this.possessedId ? this.people.getAgentState(this.possessedId) : undefined;
+    const minEyeHeight = this.possessedId ? (pStateEye?.status === 'dead' ? 0.34 : 1.24) : 2.0;
     if (this.camera.position.y < groundAtCam + minEyeHeight) {
       this.camera.position.y = groundAtCam + minEyeHeight;
     }
@@ -1087,8 +1406,77 @@ export class TrinityEngine {
     this.filmPass.uniforms.uGrainTime.value = this.wallTime % 100.0;
     this.filmPass.uniforms.uShockWave.value = shockOpticalPulse;
 
-    // 9. Render
-    this.composer.render();
+    // 9. Render (main view + optional low-res archival recording camera CRT/PiP feed)
+    const feedId = this.activeRecCamId ?? (this.pipEnabled ? this.pipCamId : null);
+    const feedDef = feedId ? RECORDING_CAMERAS.find((c) => c.id === feedId) ?? null : null;
+
+    if (feedDef) {
+      if (this.recRT.width !== feedDef.resW || this.recRT.height !== feedDef.resH) {
+        this.recRT.setSize(feedDef.resW, feedDef.resH);
+      }
+      const sig = this.computeRecSignal(feedDef, blast, yieldKt);
+      this.recQuadMat.uniforms.uRes.value.set(feedDef.resW, feedDef.resH);
+      this.recQuadMat.uniforms.uWallTime.value = this.wallTime;
+      const recProx = blast.flashIntensity / (1.0 + sig.distM / 3200);
+      this.recQuadMat.uniforms.uExposure.value = clamp(1.04 / (1.0 + recProx * 0.82), 0.42, 1.12);
+      this.recQuadMat.uniforms.uStaticLevel.value = sig.staticLevel;
+      this.recQuadMat.uniforms.uSyncRoll.value = sig.syncRoll;
+      this.recQuadMat.uniforms.uMonochrome.value = feedDef.monochrome ? 1.0 : 0.0;
+      this.recQuadMat.uniforms.uSignalLost.value = sig.signalLost ? 1.0 : 0.0;
+      this.recQuadMat.uniforms.uEmpBurst.value = sig.empBurst;
+
+      const pipIntervalMs = this.isSoftwareGl ? 75 : 42;
+      const renderFeedScene =
+        !sig.signalLost && (this.activeRecCamId !== null || nowMs - this.lastPipRenderMs >= pipIntervalMs);
+
+      if (renderFeedScene) {
+        this.lastPipRenderMs = nowMs;
+        this.positionRecCamera(feedDef, blast, yieldKt);
+        this.environment.update(blast, this.wallTime, this.recCamera.position, dawnProgress);
+        this.detonation.update(
+          blast,
+          dawnProgress,
+          this.environment.fogWest,
+          this.environment.fogEast,
+          this.environment.fogZenith,
+          this.recCamera.position
+        );
+        this.renderer.setRenderTarget(this.recRT);
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.recCamera);
+        this.renderer.setRenderTarget(null);
+      }
+
+      if (this.activeRecCamId) {
+        this.renderer.setScissorTest(false);
+        this.renderer.setViewport(0, 0, this.width, this.height);
+        this.renderer.render(this.recPostScene, this.recPostCamera);
+      } else {
+        if (renderFeedScene) {
+          // Restore sky/glare alignment for primary camera before main render
+          this.environment.update(blast, this.wallTime, this.camera.position, dawnProgress);
+          this.detonation.update(
+            blast,
+            dawnProgress,
+            this.environment.fogWest,
+            this.environment.fogEast,
+            this.environment.fogZenith,
+            this.camera.position
+          );
+        }
+        this.composer.render();
+        if (this.pipRect.w > 4 && this.pipRect.h > 4) {
+          this.renderer.setScissorTest(true);
+          this.renderer.setViewport(this.pipRect.x, this.pipRect.y, this.pipRect.w, this.pipRect.h);
+          this.renderer.setScissor(this.pipRect.x, this.pipRect.y, this.pipRect.w, this.pipRect.h);
+          this.renderer.render(this.recPostScene, this.recPostCamera);
+          this.renderer.setScissorTest(false);
+          this.renderer.setViewport(0, 0, this.width, this.height);
+        }
+      }
+    } else {
+      this.composer.render();
+    }
 
     // 10. Throttled HUD snapshot push (~25 Hz)
     if (nowMs - this.lastHudPushMs >= 40) {
@@ -1173,6 +1561,20 @@ export class TrinityEngine {
     const hovered = this.possessedId
       ? null
       : PEOPLE_CATALOG.find((person) => person.id === this.hoveredPersonId);
+    const pStatesList = this.people.getAgentStates();
+    const peopleStates: Record<string, PersonRuntimeState> = {};
+    for (let i = 0; i < pStatesList.length; i++) {
+      peopleStates[pStatesList[i].id] = pStatesList[i];
+    }
+    const possessedState = this.possessedId ? peopleStates[this.possessedId] : undefined;
+    const hoveredState = hovered ? peopleStates[hovered.id] : undefined;
+
+    const activeRecDef = this.activeRecCamId
+      ? RECORDING_CAMERAS.find((c) => c.id === this.activeRecCamId) ?? null
+      : null;
+    const pipDef = RECORDING_CAMERAS.find((c) => c.id === this.pipCamId) ?? RECORDING_CAMERAS[0];
+    const activeRecSig = activeRecDef ? this.computeRecSignal(activeRecDef, blast, yieldCfg.yieldKt) : null;
+    const pipSig = this.computeRecSignal(pipDef, blast, yieldCfg.yieldKt);
 
     this._onHudUpdate({
       t: this.simTime,
@@ -1198,9 +1600,25 @@ export class TrinityEngine {
       possessedId: possessed?.id ?? null,
       possessedName: possessed?.name ?? null,
       possessedSite: possessed?.site ?? null,
+      possessedStatus: possessedState?.status ?? null,
+      possessedCause: possessedState?.cause ?? null,
       hoveredPerson: hovered
-        ? { id: hovered.id, name: hovered.name, x: this.hoverX, y: this.hoverY }
+        ? {
+            id: hovered.id,
+            name: hovered.name,
+            status: hoveredState?.status ?? 'alive',
+            x: this.hoverX,
+            y: this.hoverY,
+          }
         : null,
+      casualties: this.people.getCasualtySummary(),
+      peopleStates,
+      activeRecCamId: this.activeRecCamId,
+      recSignalLost: activeRecSig?.signalLost ?? false,
+      recStaticLevel: activeRecSig?.staticLevel ?? 0,
+      pipEnabled: this.pipEnabled,
+      pipCamId: this.pipCamId,
+      pipSignalLost: pipSig.signalLost,
       mapId: this.activeMapId,
       mapLabel: mapOption.label,
       yieldId: this.activeYieldId,
@@ -1225,6 +1643,9 @@ export class TrinityEngine {
     window.removeEventListener('keyup', this.onFirstPersonKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
     this.heldKeys.clear();
+    this.recRT.dispose();
+    this.recQuadGeo.dispose();
+    this.recQuadMat.dispose();
     this.detonation.dispose();
     this.people.dispose();
     this.town.dispose();

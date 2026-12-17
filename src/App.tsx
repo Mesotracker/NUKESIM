@@ -1,23 +1,31 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  ChevronRight,
   Crosshair,
+  LogOut,
   MapPin,
+  Maximize2,
   Pause,
   Play,
   RotateCcw,
+  Tv,
   UserRound,
-  LogOut,
+  Video,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { HudSnapshot, TrinityEngine } from './sim/engine';
-import { PEOPLE_CATALOG } from './sim/people';
+import { PEOPLE_CATALOG, PersonStatus } from './sim/people';
 import {
   MAP_OPTIONS,
   MapId,
   NUKE_YIELDS,
   NukeYieldId,
+  RECORDING_CAMERAS,
+  RecCameraId,
+  TIME_MAX,
   TIME_SCALE_OPTIONS,
   TIMELINE_TICKS,
   TimeScaleMode,
@@ -63,6 +71,39 @@ const PIN_TO_VANTAGE: Record<string, VantageId> = {
 
 const PEOPLE_SITES = Array.from(new Set(PEOPLE_CATALOG.map((person) => person.site)));
 
+function statusBadgeMeta(status: PersonStatus): {
+  label: string;
+  dotClass: string;
+  textClass: string;
+} {
+  switch (status) {
+    case 'injured':
+      return {
+        label: 'INJ',
+        dotClass: 'bg-orange-400',
+        textClass: 'text-orange-300',
+      };
+    case 'dead':
+      return {
+        label: 'KIA',
+        dotClass: 'bg-red-500',
+        textClass: 'text-red-300',
+      };
+    case 'vaporized':
+      return {
+        label: 'VAP',
+        dotClass: 'bg-stone-500',
+        textClass: 'text-stone-400',
+      };
+    default:
+      return {
+        label: 'OK',
+        dotClass: 'bg-amber-300/75',
+        textClass: 'text-emerald-300',
+      };
+  }
+}
+
 const INITIAL_HUD: HudSnapshot = {
   t: -3.0,
   playing: false,
@@ -87,7 +128,22 @@ const INITIAL_HUD: HudSnapshot = {
   possessedId: null,
   possessedName: null,
   possessedSite: null,
+  possessedStatus: null,
+  possessedCause: null,
   hoveredPerson: null,
+  casualties: {
+    alive: PEOPLE_CATALOG.length,
+    injured: 0,
+    dead: 0,
+    vaporized: 0,
+  },
+  peopleStates: {},
+  activeRecCamId: null,
+  recSignalLost: false,
+  recStaticLevel: 0,
+  pipEnabled: false,
+  pipCamId: 'fastax',
+  pipSignalLost: false,
   mapId: 'desert',
   mapLabel: 'Jornada Desert',
   yieldId: 'trinity',
@@ -101,6 +157,7 @@ const INITIAL_HUD: HudSnapshot = {
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<TrinityEngine | null>(null);
+  const pipScreenRef = useRef<HTMLDivElement | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [showPins, setShowPins] = useState(true);
   const [showData, setShowData] = useState(() =>
@@ -109,7 +166,8 @@ export function App() {
   const [showHint, setShowHint] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [showPeople, setShowPeople] = useState(false);
-  const peopleMenuRef = useRef<HTMLDivElement | null>(null);
+  const [showCams, setShowCams] = useState(false);
+  const topRightMenuRef = useRef<HTMLDivElement | null>(null);
   const simTimeRef = useRef(-3.0);
   simTimeRef.current = hud.t;
 
@@ -143,11 +201,13 @@ export function App() {
 
   const handleVantage = useCallback((id: VantageId) => {
     setShowPeople(false);
+    setShowCams(false);
     engineRef.current?.setVantage(id);
   }, []);
 
   const handlePossess = useCallback((id: string) => {
     setShowPeople(false);
+    setShowCams(false);
     engineRef.current?.possessPerson(id);
   }, []);
 
@@ -174,19 +234,68 @@ export function App() {
 
   const handleMapChange = useCallback((id: MapId) => {
     setShowPeople(false);
+    setShowCams(false);
     engineRef.current?.setMap(id);
   }, []);
 
+  const handleSelectRecCam = useCallback((id: RecCameraId | null) => {
+    setShowPeople(false);
+    setShowCams(false);
+    engineRef.current?.setRecCamera(id);
+  }, []);
+
+  const handleTogglePip = useCallback(() => {
+    engineRef.current?.setPipEnabled(!hud.pipEnabled);
+  }, [hud.pipEnabled]);
+
+  const handleSelectPipCam = useCallback((id: RecCameraId) => {
+    engineRef.current?.setPipCamera(id);
+    engineRef.current?.setPipEnabled(true);
+  }, []);
+
+  const handleCyclePipCam = useCallback(() => {
+    const idx = RECORDING_CAMERAS.findIndex((c) => c.id === hud.pipCamId);
+    const next = RECORDING_CAMERAS[(idx + 1) % RECORDING_CAMERAS.length];
+    if (next) engineRef.current?.setPipCamera(next.id);
+  }, [hud.pipCamId]);
+
   useEffect(() => {
-    if (!showPeople) return;
+    if (!showPeople && !showCams) return;
     const onOutside = (event: PointerEvent) => {
-      if (peopleMenuRef.current && !peopleMenuRef.current.contains(event.target as Node)) {
+      if (topRightMenuRef.current && !topRightMenuRef.current.contains(event.target as Node)) {
         setShowPeople(false);
+        setShowCams(false);
       }
     };
     window.addEventListener('pointerdown', onOutside);
     return () => window.removeEventListener('pointerdown', onOutside);
-  }, [showPeople]);
+  }, [showPeople, showCams]);
+
+  // Keep WebGL PiP scissor viewport synced with the corner CRT monitor frame
+  useEffect(() => {
+    const syncViewport = () => {
+      const el = pipScreenRef.current;
+      const eng = engineRef.current;
+      if (!eng) return;
+      if (!el || !hud.pipEnabled || hud.activeRecCamId) {
+        eng.setPipViewport(0, 0, 0, 0);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      eng.setPipViewport(rect.left, window.innerHeight - rect.bottom, rect.width, rect.height);
+    };
+
+    syncViewport();
+    const el = pipScreenRef.current;
+    const ro = el ? new ResizeObserver(syncViewport) : null;
+    if (el && ro) ro.observe(el);
+    window.addEventListener('resize', syncViewport);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncViewport);
+      engineRef.current?.setPipViewport(0, 0, 0, 0);
+    };
+  }, [hud.pipEnabled, hud.activeRecCamId]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -199,8 +308,14 @@ export function App() {
         engineRef.current?.togglePlay();
       } else if (e.key === 'Escape') {
         setShowPeople(false);
+        setShowCams(false);
+        engineRef.current?.setRecCamera(null);
       } else if (e.key === 'p' || e.key === 'P') {
+        setShowCams(false);
         setShowPeople((v) => !v);
+      } else if (e.key === 'c' || e.key === 'C') {
+        setShowPeople(false);
+        setShowCams((v) => !v);
       } else if (e.key === 'f' || e.key === 'F') {
         if (!engineRef.current?.isPossessing()) engineRef.current?.possessNearestPerson();
       } else if (e.key === 'r' || e.key === 'R') {
@@ -230,9 +345,14 @@ export function App() {
   const sliderVal = timeToSlider(hud.t);
   const zeroPos = timeToSlider(0) * 100;
   const shockMarkerPos =
-    hud.cameraArrivalS <= 180 ? timeToSlider(hud.cameraArrivalS) * 100 : null;
+    hud.cameraArrivalS <= TIME_MAX ? timeToSlider(hud.cameraArrivalS) * 100 : null;
   const shockEta = Math.max(0, hud.cameraArrivalS - hud.t);
   const isPreZeroPaused = !hud.playing && hud.t <= 0;
+  const activeRecDef = hud.activeRecCamId
+    ? RECORDING_CAMERAS.find((c) => c.id === hud.activeRecCamId) ?? null
+    : null;
+  const pipCamDef = RECORDING_CAMERAS.find((c) => c.id === hud.pipCamId) ?? RECORDING_CAMERAS[0];
+  const casualtyCount = hud.casualties.injured + hud.casualties.dead + hud.casualties.vaporized;
 
   // Phase badge styling
   const phaseTone = !hud.detonated
@@ -262,7 +382,7 @@ export function App() {
       </div>
 
       {/* 3D-Projected Landmark Distance Pins */}
-      {showPins && !hud.possessedId && (
+      {showPins && !hud.possessedId && !hud.activeRecCamId && (
         <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
           {hud.pins.map((pin) => {
             if (!pin.visible) return null;
@@ -288,7 +408,7 @@ export function App() {
                 }}
                 className="pointer-events-auto absolute flex flex-col items-center group transition-opacity duration-150 focus:outline-none"
               >
-                <div className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-black/50 backdrop-blur-sm border border-white/12 group-hover:border-amber-300/55 group-hover:bg-black/75 transition-colors">
+                <div className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-black/78 border border-white/14 group-hover:border-amber-300/55 group-hover:bg-black/92 transition-colors">
                   <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
                   <span className="font-mono-tech text-[10px] font-medium tracking-wider text-stone-100 whitespace-nowrap">
                     {pin.label}
@@ -305,13 +425,54 @@ export function App() {
       )}
 
       {/* A single contextual hover label, instead of permanently labeling every resident. */}
-      {hud.hoveredPerson && !hud.possessedId && (
+      {hud.hoveredPerson && !hud.possessedId && !hud.activeRecCamId && (
         <div
-          className="pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-full rounded-md border border-amber-300/35 bg-[#10141b]/90 px-2.5 py-1.5 text-center backdrop-blur-sm"
+          className="pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-full rounded-md border border-amber-300/35 bg-[#10141b]/95 px-2.5 py-1.5 text-center"
           style={{ left: `${hud.hoveredPerson.x}%`, top: `${hud.hoveredPerson.y - 2}%` }}
         >
-          <div className="text-[11px] font-medium text-stone-100">{hud.hoveredPerson.name}</div>
+          <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-stone-100">
+            <span>{hud.hoveredPerson.name}</span>
+            {hud.hoveredPerson.status !== 'alive' && (
+              <span
+                className={`font-mono-tech text-[9px] ${
+                  statusBadgeMeta(hud.hoveredPerson.status).textClass
+                }`}
+              >
+                [{statusBadgeMeta(hud.hoveredPerson.status).label}]
+              </span>
+            )}
+          </div>
           <div className="font-mono-tech text-[9px] tracking-wide text-amber-200">CLICK TO POSSESS</div>
+        </div>
+      )}
+
+      {/* Full-Screen Archival Recording Camera CRT Viewfinder Banner */}
+      {activeRecDef && (
+        <div className="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5">
+          <div className="pointer-events-auto hud-glass flex items-center gap-2.5 rounded-md border border-white/20 px-3 py-1.5 font-mono-tech text-[10px] tracking-wider">
+            <span className="flex items-center gap-1.5 text-red-400 font-semibold">
+              <span className="h-2 w-2 rounded-full bg-red-500" />
+              REC
+            </span>
+            <span className="text-stone-100 font-semibold">{activeRecDef.code}</span>
+            <span className="text-amber-200">{activeRecDef.label}</span>
+            <span className="hidden sm:inline text-stone-400">
+              {activeRecDef.resW}×{activeRecDef.resH} · {activeRecDef.fpsLabel}
+            </span>
+            {hud.recSignalLost && (
+              <span className="rounded bg-red-500/25 border border-red-400/50 px-1.5 py-0.5 text-[9px] text-red-200">
+                SIGNAL LOST
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => handleSelectRecCam(null)}
+              className="ml-1 flex items-center gap-1 rounded border border-white/20 bg-white/10 px-2 py-0.5 text-[9px] text-stone-100 hover:bg-white/20 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              EXIT
+            </button>
+          </div>
         </div>
       )}
 
@@ -405,11 +566,17 @@ export function App() {
       </div>
 
       {/* Top-Right Compact Controls & Collapsible Physics Telemetry */}
-      <div ref={peopleMenuRef} className="fixed top-[178px] right-4 sm:top-5 sm:right-5 z-20 flex flex-col items-end gap-2">
+      <div
+        ref={topRightMenuRef}
+        className="fixed top-[178px] right-4 sm:top-5 sm:right-5 z-20 flex flex-col items-end gap-2"
+      >
         <div className="hud-glass relative rounded-lg p-1 flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setShowPeople((v) => !v)}
+            onClick={() => {
+              setShowCams(false);
+              setShowPeople((v) => !v);
+            }}
             title="Choose a resident's eye-level view (P or F for nearest)"
             aria-expanded={showPeople}
             className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer ${
@@ -420,6 +587,23 @@ export function App() {
           >
             <UserRound className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">PEOPLE</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowPeople(false);
+              setShowCams((v) => !v);
+            }}
+            title="Archival low-res recording cameras & CRT PiP monitor (C)"
+            aria-expanded={showCams}
+            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono-tech text-[10px] tracking-wider transition-colors cursor-pointer ${
+              showCams || hud.activeRecCamId || hud.pipEnabled
+                ? 'border-amber-300/35 bg-amber-400/18 text-amber-200'
+                : 'border-transparent text-stone-300 hover:bg-white/8 hover:text-stone-100'
+            }`}
+          >
+            <Video className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">CAMS</span>
           </button>
           {hud.possessedId && (
             <button
@@ -479,34 +663,51 @@ export function App() {
             <div
               role="menu"
               aria-label="Choose a person to possess"
-              className="hud-glass absolute top-[calc(100%+8px)] right-0 z-30 w-60 sm:w-64 overflow-y-auto no-scrollbar rounded-lg p-2 shadow-2xl"
-              style={{ maxHeight: 'min(48vh, 380px)' }}
+              className="hud-glass absolute top-[calc(100%+8px)] right-0 z-30 w-64 sm:w-72 overflow-y-auto no-scrollbar rounded-lg p-2 shadow-2xl"
+              style={{ maxHeight: 'min(52vh, 410px)' }}
             >
               <div className="flex items-center justify-between gap-2 px-2 py-1.5">
-                <span className="font-mono-tech text-[10px] tracking-[0.12em] text-stone-200">CHOOSE A VIEWPOINT</span>
-                <span className="font-mono-tech text-[9px] text-stone-500">{PEOPLE_CATALOG.length} WALKERS</span>
+                <span className="font-mono-tech text-[10px] tracking-[0.12em] text-stone-200">
+                  CHOOSE A VIEWPOINT
+                </span>
+                <span className="font-mono-tech text-[9px] text-stone-400">
+                  {hud.detonated
+                    ? `${hud.casualties.alive} OK · ${casualtyCount} CAS`
+                    : `${PEOPLE_CATALOG.length} WALKERS`}
+                </span>
               </div>
               {PEOPLE_SITES.map((site) => (
                 <div key={site} className="mt-1">
                   <div className="border-t border-white/10 px-2 pt-2 pb-1 font-mono-tech text-[9px] tracking-[0.11em] text-amber-200/85 uppercase">
                     {site}
                   </div>
-                  {PEOPLE_CATALOG.filter((person) => person.site === site).map((person) => (
-                    <button
-                      key={person.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handlePossess(person.id)}
-                      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
-                        hud.possessedId === person.id
-                          ? 'bg-amber-400/20 text-amber-100'
-                          : 'text-stone-300 hover:bg-white/9 hover:text-white'
-                      }`}
-                    >
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300/65" />
-                      {person.name}
-                    </button>
-                  ))}
+                  {PEOPLE_CATALOG.filter((person) => person.site === site).map((person) => {
+                    const pStatus = hud.peopleStates[person.id]?.status ?? 'alive';
+                    const meta = statusBadgeMeta(pStatus);
+                    return (
+                      <button
+                        key={person.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handlePossess(person.id)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
+                          hud.possessedId === person.id
+                            ? 'bg-amber-400/20 text-amber-100'
+                            : 'text-stone-300 hover:bg-white/9 hover:text-white'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
+                          <span className="truncate">{person.name}</span>
+                        </span>
+                        {pStatus !== 'alive' && (
+                          <span className={`font-mono-tech text-[9px] shrink-0 ${meta.textClass}`}>
+                            {meta.label}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               ))}
               <div className="border-t border-white/10 px-2 pt-2 pb-0.5 font-mono-tech text-[9px] leading-relaxed text-stone-500">
@@ -514,9 +715,87 @@ export function App() {
               </div>
             </div>
           )}
+
+          {showCams && (
+            <div
+              role="menu"
+              aria-label="Archival recording cameras"
+              className="hud-glass absolute top-[calc(100%+8px)] right-0 z-30 w-68 sm:w-76 overflow-y-auto no-scrollbar rounded-lg p-2 shadow-2xl"
+              style={{ maxHeight: 'min(52vh, 410px)' }}
+            >
+              <div className="flex items-center justify-between gap-2 px-2 py-1.5 border-b border-white/10">
+                <span className="font-mono-tech text-[10px] tracking-[0.12em] text-stone-200">
+                  ARCHIVAL RECORDING CAMS
+                </span>
+                <button
+                  type="button"
+                  onClick={handleTogglePip}
+                  className={`flex items-center gap-1 rounded px-1.5 py-0.5 font-mono-tech text-[9px] border cursor-pointer transition-colors ${
+                    hud.pipEnabled
+                      ? 'border-amber-300/45 bg-amber-400/20 text-amber-200'
+                      : 'border-white/15 bg-white/5 text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  <Tv className="w-3 h-3" />
+                  PiP {hud.pipEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <div className="mt-1 space-y-1">
+                {RECORDING_CAMERAS.map((cam) => {
+                  const isFull = hud.activeRecCamId === cam.id;
+                  const isPip = hud.pipEnabled && hud.pipCamId === cam.id && !hud.activeRecCamId;
+                  return (
+                    <div
+                      key={cam.id}
+                      className={`flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors border ${
+                        isFull
+                          ? 'bg-amber-400/20 border-amber-300/40'
+                          : 'border-transparent hover:bg-white/7'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSelectRecCam(isFull ? null : cam.id)}
+                        className="flex-1 text-left min-w-0 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5 font-mono-tech text-[10px] text-stone-100">
+                          <span className="text-amber-300">{cam.code}</span>
+                          <span className="truncate font-medium">{cam.label}</span>
+                        </div>
+                        <div className="font-mono-tech text-[9px] text-stone-400">
+                          {cam.resW}×{cam.resH} · {cam.fpsLabel}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPipCam(cam.id)}
+                        title="Monitor in corner PiP window"
+                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono-tech text-[9px] border cursor-pointer transition-colors ${
+                          isPip
+                            ? 'border-amber-300/50 bg-amber-400/22 text-amber-200'
+                            : 'border-white/12 bg-white/5 text-stone-400 hover:text-stone-100'
+                        }`}
+                      >
+                        PiP
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              {hud.activeRecCamId && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectRecCam(null)}
+                  className="mt-2 w-full rounded-md border border-white/15 bg-white/8 py-1.5 font-mono-tech text-[10px] text-stone-200 hover:bg-white/15 cursor-pointer"
+                >
+                  RETURN TO MAIN CAMERA (ESC)
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        {showData && !showPeople && (
+        {showData && !showPeople && !showCams && (
           <div className="hud-glass rounded-lg px-3 py-2.5 w-52 sm:w-56 font-mono-tech text-[10px] space-y-1.5">
             <TelemetryRow
               label="FIREBALL R"
@@ -560,11 +839,73 @@ export function App() {
                   : 'text-stone-300'
               }
             />
+            {hud.detonated && (
+              <>
+                <div className="h-px bg-white/10 my-1" />
+                <TelemetryRow
+                  label="PERSONNEL"
+                  value={`${hud.casualties.alive} OK · ${hud.casualties.injured} INJ · ${hud.casualties.dead + hud.casualties.vaporized} KIA`}
+                  highlight={casualtyCount > 0 ? 'text-orange-300' : 'text-emerald-300'}
+                />
+              </>
+            )}
           </div>
         )}
       </div>
 
-      {hud.possessedId && (
+      {/* Corner Low-Res Archival PiP CRT Monitor */}
+      {hud.pipEnabled && !hud.activeRecCamId && (
+        <div className="fixed bottom-[168px] left-3 sm:bottom-[156px] sm:left-5 z-20 w-48 sm:w-60 rounded-lg border border-white/25 bg-[#090c12] shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between gap-1.5 border-b border-white/12 bg-[#0d121b] px-2 py-1 font-mono-tech text-[9px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />
+              <span className="truncate text-amber-200 font-medium">
+                {pipCamDef.code} · {pipCamDef.label}
+              </span>
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCyclePipCam}
+                title="Next archival camera"
+                className="rounded p-0.5 text-stone-400 hover:bg-white/10 hover:text-stone-100 cursor-pointer"
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectRecCam(pipCamDef.id)}
+                title="Expand full screen"
+                className="rounded p-0.5 text-stone-400 hover:bg-white/10 hover:text-stone-100 cursor-pointer"
+              >
+                <Maximize2 className="w-2.5 h-2.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setPipEnabled(false)}
+                title="Close PiP monitor"
+                className="rounded p-0.5 text-stone-400 hover:bg-white/10 hover:text-stone-100 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+          <div ref={pipScreenRef} className="relative w-full aspect-video bg-transparent">
+            <div className="pointer-events-none absolute top-1 left-1.5 font-mono-tech text-[8px] text-white/75 drop-shadow">
+              {pipCamDef.resW}×{pipCamDef.resH}
+            </div>
+            {hud.pipSignalLost && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span className="rounded bg-black/75 border border-red-400/50 px-1.5 py-0.5 font-mono-tech text-[9px] tracking-wider text-red-300">
+                  SIGNAL LOST
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {hud.possessedId && hud.possessedStatus !== 'dead' && hud.possessedStatus !== 'vaporized' && (
         <div className="fixed bottom-[164px] left-4 z-20 grid grid-cols-3 gap-1.5 sm:hidden">
           {[
             { code: 'KeyW', label: 'W', col: 'col-start-2' },
@@ -634,17 +975,33 @@ export function App() {
 
           {hud.possessedId && (
             <div className="hud-glass-subtle flex items-center gap-2 rounded-full border-amber-300/30 px-3 py-1 font-mono-tech text-[10px] tracking-wide text-stone-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-300 shadow-[0_0_6px_rgba(252,211,77,0.7)]" />
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  hud.possessedStatus ? statusBadgeMeta(hud.possessedStatus).dotClass : 'bg-amber-300'
+                }`}
+              />
               <span className="text-amber-200">POV: {hud.possessedName?.toUpperCase()}</span>
+              {hud.possessedStatus && hud.possessedStatus !== 'alive' && (
+                <span
+                  className={`rounded border border-white/15 bg-black/40 px-1.5 py-0.5 text-[9px] font-semibold ${
+                    statusBadgeMeta(hud.possessedStatus).textClass
+                  }`}
+                >
+                  {statusBadgeMeta(hud.possessedStatus).label}
+                  {hud.possessedCause ? ` · ${hud.possessedCause.toUpperCase()}` : ''}
+                </span>
+              )}
               <span className="hidden sm:inline text-stone-500">/</span>
-              <span className="hidden sm:inline text-stone-400">{hud.possessedSite} · WASD walk · Drag to look · Shift run · Esc exit</span>
+              <span className="hidden sm:inline text-stone-400">
+                {hud.possessedSite} · WASD walk · Drag to look · Shift run · Esc exit
+              </span>
               <span className="sm:hidden text-stone-400">Drag look · Esc exit</span>
             </div>
           )}
 
-          {showHint && !hud.detonated && !hud.possessedId && (
+          {showHint && !hud.detonated && !hud.possessedId && !hud.activeRecCamId && (
             <div className="hud-glass-subtle px-3 py-1 rounded-full font-mono-tech text-[10px] tracking-wide text-stone-300/85 transition-opacity duration-700">
-              Drag to orbit · Space to detonate · 1-8 cameras · P for people · Click walker for POV
+              Drag to orbit · Space to detonate · 1-8 cameras · C archival cams · P for people
             </div>
           )}
         </div>
@@ -652,7 +1009,7 @@ export function App() {
         {/* Row 1: Historical Vantage Point Chips */}
         <div className="pointer-events-auto hud-glass rounded-lg p-1 flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar">
           {VANTAGE_POINTS.map((vp) => {
-            const active = !hud.possessedId && hud.vantageId === vp.id;
+            const active = !hud.possessedId && !hud.activeRecCamId && hud.vantageId === vp.id;
             return (
               <button
                 key={vp.id}
@@ -715,7 +1072,7 @@ export function App() {
 
             {/* Mobile compact time-scale selector */}
             <div className="flex sm:hidden items-center ml-auto gap-0.5 bg-white/5 rounded-md p-0.5 border border-white/10">
-              {(['auto', '0.02', '1', '5'] as TimeScaleMode[]).map((m) => (
+              {(['auto', '0.02', '1', '5', '50'] as TimeScaleMode[]).map((m) => (
                 <button
                   key={m}
                   type="button"

@@ -3,6 +3,7 @@ import {
   BURST_HEIGHT_M,
   BlastState,
   MapId,
+  RECORDING_CAMERAS,
   SITES,
   TOWER_HEIGHT_M,
   YIELD_KT,
@@ -15,6 +16,44 @@ import {
 } from './physics';
 import { getTerrainHeight } from './terrain';
 import { VoxelBuilder } from './voxelBuilder';
+
+/**
+ * Deterministic orbital pose for the two B-29 observation bombers.
+ * Aircraft 0 carries CAM-06 (B-29 BELLY CAM) at ~2.4 km altitude.
+ */
+export function getB29OrbitPose(
+  index: number,
+  simTime: number,
+  yieldKt: number,
+  outPos: THREE.Vector3,
+  outDir?: THREE.Vector3
+): void {
+  const isLead = index === 0;
+  const radius = isLead ? 5940 : 7800;
+  const baseAlt = isLead ? 2400 : 3650;
+  const baseAz = isLead ? Math.atan2(4200, -4200) : Math.atan2(4200, -4200) + 1.85;
+  const omega = isLead ? 0.011 : -0.0085; // ~165-190 kt true airspeed orbit
+  const az = baseAz + simTime * omega;
+  const slantDist = Math.hypot(radius, baseAlt);
+  const shockArr = getShockArrivalTime(slantDist, yieldKt);
+  const dtShock = simTime - shockArr;
+  const psi = getPeakOverpressurePsi(slantDist, yieldKt);
+  const bump =
+    dtShock > 0 && dtShock < 3.5
+      ? Math.exp(-dtShock * 2.2) * Math.sin(dtShock * 11.0) * clamp(psi * 14.0, 4.0, 65.0)
+      : 0;
+
+  const px = Math.cos(az) * radius;
+  const pz = Math.sin(az) * radius;
+  const py = baseAlt + Math.sin(simTime * 0.25 + index) * 14.0 + bump;
+  outPos.set(px, py, pz);
+
+  if (outDir) {
+    // Tangent forward vector along orbit
+    const sgn = omega >= 0 ? 1 : -1;
+    outDir.set(-Math.sin(az) * sgn, 0, Math.cos(az) * sgn).normalize();
+  }
+}
 
 const STRUCT_VERT = /* glsl */ `
   attribute vec3 color;
@@ -838,10 +877,12 @@ export function createStructuresSystem(
       vaporized: r < 225,
     });
   };
-  // South line along main road
-  for (let d = 95; d <= 1650; d += 115) addPole(7.5, d, 0);
-  // West line
-  for (let d = 110; d <= 1300; d += 140) addPole(-d, 7.5, Math.PI / 2);
+  // South line along main road (extended toward Relay & S-10000)
+  for (let d = 95; d <= 4400; d += 140) addPole(7.5, d, 0);
+  // North line along main road toward North Rail Siding
+  for (let d = 140; d <= 4400; d += 160) addPole(-7.5, -d, 0);
+  // West line toward West Highway Truck Stop
+  for (let d = 110; d <= 4200; d += 160) addPole(-d, 7.5, Math.PI / 2);
   // SE line toward Test Sheds
   for (let d = 240; d <= 1180; d += 160) addPole(d * 0.707 + 7, d * 0.707 - 7, Math.PI / 4);
 
@@ -1370,23 +1411,160 @@ export function createStructuresSystem(
   );
 
   // =========================================================================
-  // 7. DISTANT W-10000 & N-10000 MARKER BUNKERS
+  // 7. DISTANT W-10000, N-10000, WEST STOP, NORTH SIDING & SOUTH RADAR COMPOUNDS
   // =========================================================================
   const remoteBeacons: THREE.Mesh[] = [];
   for (const site of [SITES.w10000, SITES.n10000]) {
-    const ry2 = getTerrainHeight(site.x, site.z, mapId);
-    const rvb = new VoxelBuilder(700 + Math.abs(site.x));
-    rvb.addCentered(0, 0, 0, 18, 3.6, 12, 0x806c59, 0.05);
-    rvb.addCentered(0, 3.6, 0, 12, 0.8, 8, 0x868178, 0.04);
-    rvb.addCentered(-8, 0, 0, 0.6, 15, 0.6, 0x6b737b, 0.03);
-    const rm = new THREE.Mesh(rvb.build(), structMat);
-    rm.position.set(site.x, ry2, site.z);
-    group.add(rm);
+    const ry2 = getTerrainHeight(site.x, site.z, mapId) + 0.14;
+    const g = new THREE.Group();
+    g.position.set(site.x, ry2, site.z);
+    group.add(g);
+
+    const rvb = new VoxelBuilder(700 + Math.abs(site.x) + Math.abs(site.z));
+    // Earth-bermed concrete camera bunker facing Ground Zero
+    rvb.addVoxelWall(-9.0, 0, -5.5, 18.0, 3.6, 11.0, 0.85, [0x827e76, 0x736f67, 0x8e8980]);
+    rvb.addCentered(0, 3.6, 0, 19.6, 0.75, 12.6, 0x837260, 0.05);
+    // Generator Quonset & barracks hut
+    addQuonsetHut(rvb, -18.0, 0, 4.0, 10.0, 3.0, false);
+    addGableBuilding(rvb, 18.0, 0, 6.0, 14.0, 3.4, 6.2, [0xa48e72, 0x927c61], [0x4c5158, 0x41454b], 0.7, {
+      roofSteps: 5, chimney: true, parent: g, winMat: warmWindowMat,
+    });
+    addWaterTower(rvb, 17.5, 0, -10.5, 8.0, 2.2, 3.4);
+    addWillysJeep(rvb, -12.0, 0, -11.0, 'E');
+    addCargoTruck(rvb, 4.0, 0, -13.0, 'N');
+    // 16 m steel antenna mast
+    rvb.addCentered(-8, 0, -14, 0.55, 16.0, 0.55, 0x6b737b, 0.03);
+    rvb.addCentered(-8, 14.2, -14, 4.2, 0.18, 0.18, 0x8a939c, 0.02);
+    g.add(new THREE.Mesh(rvb.build(), structMat));
 
     const b = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 1.1), beaconAmberMat);
-    b.position.set(site.x - 8, ry2 + 15.6, site.z);
-    group.add(b);
+    b.position.set(-8, 16.5, -14);
+    g.add(b);
     remoteBeacons.push(b);
+  }
+
+  // ---- West Highway Truck Stop (-4,200 m W) ----
+  {
+    const wx = SITES.weststop.x;
+    const wz = SITES.weststop.z;
+    const wy = getTerrainHeight(wx, wz, mapId) + 0.14;
+    const wGroup = new THREE.Group();
+    wGroup.position.set(wx, wy, wz);
+    group.add(wGroup);
+
+    const wvb = new VoxelBuilder(740);
+    // Diner & roadside service station facing the West highway (-Z)
+    addGableBuilding(wvb, -6.0, 0, 15.0, 15.0, 3.8, 7.6, [0xa88f6e, 0x957d5e, 0xb49c7b], [0x614f43, 0x524237], 0.68, {
+      roofSteps: 5, chimney: true, porchSide: 'N', parent: wGroup, winMat: warmWindowMat,
+    });
+    // Fuel island canopy & twin red/cream pumps
+    wvb.addCentered(-6.0, 3.6, 5.2, 9.5, 0.35, 3.8, 0x944b3c, 0.04);
+    wvb.addCentered(-9.8, 0, 5.2, 0.32, 3.6, 0.32, 0xc8c0b0, 0.03);
+    wvb.addCentered(-2.2, 0, 5.2, 0.32, 3.6, 0.32, 0xc8c0b0, 0.03);
+    wvb.addCentered(-7.2, 0, 5.2, 0.65, 1.65, 0.65, 0xa8382c, 0.03);
+    wvb.addCentered(-4.8, 0, 5.2, 0.65, 1.65, 0.65, 0xa8382c, 0.03);
+    // Storage garage, bunkhouse & wooden water tank
+    addGableBuilding(wvb, 14.0, 0, 16.0, 11.5, 4.0, 7.0, [0x82878c, 0x73787d], [0x4b5157], 0.68, { roofSteps: 4 });
+    addWaterTower(wvb, 18.0, 0, 3.5, 7.5, 2.1, 3.2);
+    addCargoTruck(wvb, -16.0, 0, 6.0, 'E');
+    addCargoTruck(wvb, 5.5, 0, 8.5, 'W');
+    addWillysJeep(wvb, -1.0, 0, 10.5, 'N');
+    wGroup.add(new THREE.Mesh(wvb.build(), structMat));
+  }
+
+  // ---- North Rail Siding & Freight Depot (4,400 m N) ----
+  {
+    const nx = SITES.northsiding.x;
+    const nz = SITES.northsiding.z;
+    const ny = getTerrainHeight(nx, nz, mapId) + 0.14;
+    const nGroup = new THREE.Group();
+    nGroup.position.set(nx, ny, nz);
+    group.add(nGroup);
+
+    const nvb = new VoxelBuilder(755);
+    // Siding spur rails + timber ties along X
+    for (let tx = -38; tx <= 38; tx += 1.6) {
+      nvb.addCentered(tx, 0.06, -12.0, 0.36, 0.16, 2.8, 0x4c3b2c, 0.03);
+    }
+    nvb.addCentered(0, 0.18, -12.9, 76, 0.14, 0.14, 0x5c646c, 0.02);
+    nvb.addCentered(0, 0.18, -11.1, 76, 0.14, 0.14, 0x5c646c, 0.02);
+    // Parked red-oxide freight boxcar on siding
+    nvb.addCentered(-10.0, 0.6, -12.0, 14.0, 2.9, 2.8, 0x874436, 0.05);
+    nvb.addCentered(-10.0, 3.55, -12.0, 14.3, 0.3, 3.0, 0x4f5459, 0.03);
+    // Freight depot & loading dock
+    nvb.addCentered(14.0, 0.45, -7.5, 16.0, 0.9, 4.2, 0x6c5844, 0.04);
+    addGableBuilding(nvb, 14.0, 0.9, -2.0, 15.0, 3.8, 7.2, [0x9e886b, 0x8d785d], [0x584c42, 0x4b4037], 0.68, {
+      roofSteps: 5, chimney: true, porchSide: 'N', parent: nGroup, winMat: warmWindowMat,
+    });
+    // Barracks, water tower & parked trucks
+    addGableBuilding(nvb, 16.0, 0, 14.0, 14.0, 3.4, 6.4, [0xa49074, 0x927f64], [0x4c5157], 0.68, {
+      roofSteps: 4, parent: nGroup, winMat: warmWindowMat,
+    });
+    addWaterTower(nvb, -20.0, 0, 6.0, 9.0, 2.4, 3.8);
+    addCargoTruck(nvb, 28.0, 0, -6.0, 'S');
+    addWillysJeep(nvb, 18.0, 0, 5.5, 'W');
+    nGroup.add(new THREE.Mesh(nvb.build(), structMat));
+  }
+
+  // ---- South Range Radar Post (14,500 m S) ----
+  let radarDish: THREE.Group | null = null;
+  {
+    const sx2 = SITES.southstation.x;
+    const sz2 = SITES.southstation.z;
+    const sy2 = getTerrainHeight(sx2, sz2, mapId) + 0.14;
+    const srGroup = new THREE.Group();
+    srGroup.position.set(sx2, sy2, sz2);
+    group.add(srGroup);
+
+    const srvb = new VoxelBuilder(770);
+    // Radar operations blockhouse & lattice tower
+    srvb.addVoxelWall(-6.5, 0, -5.0, 13.0, 3.6, 10.0, 0.78, [0x827e76, 0x747068]);
+    srvb.addCentered(0, 3.6, 0, 14.0, 0.65, 11.0, 0x7a766e, 0.04);
+    for (const [cx, cz] of corners) {
+      srvb.addVoxelLine(cx * 2.2, 4.2, cz * 2.2, cx * 1.1, 14.0, cz * 1.1, 0.24, 0x626b73, 0.8);
+    }
+    addQuonsetHut(srvb, 18.0, 0, 4.0, 11.0, 3.1, false);
+    addGableBuilding(srvb, -18.5, 0, 6.0, 14.0, 3.5, 6.4, [0x9c876c, 0x8a765c], [0x4b5056], 0.7, {
+      roofSteps: 5, parent: srGroup, winMat: warmWindowMat,
+    });
+    addCargoTruck(srvb, 12.0, 0, -12.0, 'N');
+    addWillysJeep(srvb, -10.0, 0, -12.5, 'N');
+    srGroup.add(new THREE.Mesh(srvb.build(), structMat));
+
+    const dishVB = new VoxelBuilder(771);
+    dishVB.addCentered(0, 0, 0, 4.4, 2.4, 0.38, 0x9aa4ac, 0.04);
+    dishVB.addCentered(0, 0, -0.9, 0.25, 0.25, 1.8, 0x454d55, 0.02);
+    radarDish = new THREE.Group();
+    radarDish.position.set(0, 15.6, 0);
+    radarDish.add(new THREE.Mesh(dishVB.build(), structMat));
+    srGroup.add(radarDish);
+
+    const rb = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.95, 0.95), beaconAmberMat);
+    rb.position.set(0, 17.5, 0);
+    srGroup.add(rb);
+    remoteBeacons.push(rb);
+  }
+
+  // ---- Physical Microvoxel Archival Recording Camera Stations ----
+  {
+    const camVB = new VoxelBuilder(785);
+    for (const cam of RECORDING_CAMERAS) {
+      if (cam.isAerial) continue;
+      const [cx, hOffset, cz] = cam.pos;
+      const gy = getTerrainHeight(cx, cz, mapId) + hOffset;
+      const toGzYaw = Math.atan2(cam.lookAt[0] - cx, cam.lookAt[2] - cz);
+      const cs = Math.cos(toGzYaw);
+      const sn = Math.sin(toGzYaw);
+      // Tripod legs / concrete pedestal
+      camVB.addCentered(cx, gy - Math.min(1.6, hOffset * 0.7), cz, 0.28, Math.min(1.6, hOffset * 0.7), 0.28, 0x494036, 0.03);
+      // Olive drab camera housing & matte hood pointing toward lookAt
+      camVB.addCentered(cx, gy - 0.18, cz, 0.56, 0.44, 0.68, 0x3b4437, 0.03);
+      camVB.addCentered(cx + sn * 0.44, gy - 0.14, cz + cs * 0.44, 0.24, 0.24, 0.36, 0x1b1f24, 0.02);
+      const tally = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), beaconRedMat);
+      tally.position.set(cx, gy + 0.14, cz);
+      group.add(tally);
+    }
+    group.add(new THREE.Mesh(camVB.build(), structMat));
   }
 
   // ---- Mid-Range Relay Camp (x=-120, z=4600), East-1600 & North-800 Outposts ----
@@ -1426,6 +1604,47 @@ export function createStructuresSystem(
     b.position.set(-9.5, 14.0, 0);
     opGroup.add(b);
     remoteBeacons.push(b);
+  }
+
+  // ---- Two Animated Orbiting B-29 Observation Bombers (2.4 km & 3.6 km alt) ----
+  const b29Aircraft: Array<{ root: THREE.Group; props: THREE.Mesh[] }> = [];
+  {
+    const planeVB = new VoxelBuilder(845);
+    const alu = [0xbcc4cc, 0xa8b1ba, 0xd0d7de];
+    const darkAlu = 0x626b74;
+    // Fuselage (+Z nose)
+    planeVB.addCentered(0, -0.8, 0, 2.8, 2.8, 28.0, alu[0], 0.04);
+    planeVB.addCentered(0, -0.5, 14.5, 2.2, 2.1, 3.6, 0x2a3642, 0.02); // glazed cockpit nose
+    // Swept main wings
+    planeVB.addCentered(0, 0.0, 1.8, 42.0, 0.75, 5.2, alu[1], 0.04);
+    planeVB.addCentered(0, 0.0, -1.0, 34.0, 0.65, 2.4, alu[2], 0.04);
+    // Horizontal stabilizer & tall vertical tail fin
+    planeVB.addCentered(0, 0.2, -12.5, 13.0, 0.55, 2.8, alu[1], 0.03);
+    planeVB.addCentered(0, 0.8, -12.2, 0.65, 5.6, 3.8, darkAlu, 0.04);
+    // 4 radial engine nacelles
+    const nacelleX = [-12.0, -5.8, 5.8, 12.0];
+    for (const nx of nacelleX) {
+      planeVB.addCentered(nx, -0.35, 3.6, 1.5, 1.5, 4.4, darkAlu, 0.03);
+    }
+    const planeGeo = planeVB.build();
+    const propGeo = new THREE.BoxGeometry(3.2, 0.22, 0.14);
+
+    for (let idx = 0; idx < 2; idx++) {
+      const pRoot = new THREE.Group();
+      pRoot.add(new THREE.Mesh(planeGeo, structMat));
+      const props: THREE.Mesh[] = [];
+      for (const nx of nacelleX) {
+        const pm = new THREE.Mesh(propGeo, structMat);
+        pm.position.set(nx, 0.4, 6.0);
+        pRoot.add(pm);
+        props.push(pm);
+      }
+      const navLight = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 0.6), beaconRedMat);
+      navLight.position.set(0, 6.5, -12.2);
+      pRoot.add(navLight);
+      group.add(pRoot);
+      b29Aircraft.push({ root: pRoot, props });
+    }
   }
 
   // =========================================================================
@@ -1524,6 +1743,8 @@ export function createStructuresSystem(
     addBridge(440, -440, Math.PI * 0.25, 52, 9.6, true, 910, 7.5);
     // Bridge #3: North Road over East Pine Creek
     addBridge(0, -286, Math.PI * 0.5, 44, 8.2, false, 920, 10.0);
+    // Bridge #4: SW Perimeter Road over West Timber Creek
+    addBridge(-4772, 4372, -Math.PI * 0.25, 56, 8.4, false, 925, 5.5);
 
     // Riverside Sawmill & Ranger Watchtower at (-325, 155)
     const smX = -325;
@@ -1643,6 +1864,8 @@ export function createStructuresSystem(
   const _up = new THREE.Vector3(0, 1, 0);
   const _axis = new THREE.Vector3();
   const _litTint = new THREE.Color();
+  const _b29Pos = new THREE.Vector3();
+  const _b29Dir = new THREE.Vector3();
 
   const update = (
     blast: BlastState,
@@ -1691,6 +1914,24 @@ export function createStructuresSystem(
     const ambBlink = Math.sin(wallTime * 1.8 * Math.PI) > 0.1 ? 1.0 : 0.18;
     beaconAmberMat.color.setRGB(1.95 * ambBlink, 1.28 * ambBlink, 0.36 * ambBlink);
     for (const b of remoteBeacons) b.visible = true;
+
+    // Radar dish rotation at South Radar Post
+    if (radarDish) {
+      radarDish.rotation.y = wallTime * 0.65;
+    }
+
+    // Orbiting B-29 observation bombers
+    for (let i = 0; i < b29Aircraft.length; i++) {
+      const ac = b29Aircraft[i];
+      getB29OrbitPose(i, t, activeYieldKt, _b29Pos, _b29Dir);
+      ac.root.position.copy(_b29Pos);
+      const yaw = Math.atan2(_b29Dir.x, _b29Dir.z);
+      const bank = i === 0 ? -0.09 : 0.08;
+      ac.root.rotation.set(0, yaw, bank, 'YXZ');
+      for (let p = 0; p < ac.props.length; p++) {
+        ac.props[p].rotation.z = wallTime * 42.0 + p * 1.2;
+      }
+    }
 
     // ---- Telegraph poles individual snapping ----
     for (let i = 0; i < poles.length; i++) {

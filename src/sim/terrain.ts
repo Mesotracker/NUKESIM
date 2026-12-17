@@ -43,8 +43,8 @@ function distToSegment(
  * Returns [0..1] graded dirt road intensity at (x, z).
  */
 export function getRoadMask(x: number, z: number): number {
-  const dNS = distToSegment(x, z, 0, -14000, 0, 14000);
-  const dW = distToSegment(x, z, -18000, 0, 0, 0);
+  const dNS = distToSegment(x, z, 0, -22000, 0, 22000);
+  const dW = distToSegment(x, z, -28000, 0, 0, 0);
   const dJumbo = distToSegment(x, z, 0, 0, SITES.jumbo.x, SITES.jumbo.z);
   const dSheds = distToSegment(x, z, 0, 0, SITES.sheds.x, SITES.sheds.z);
   const dRanch = distToSegment(
@@ -58,8 +58,26 @@ export function getRoadMask(x: number, z: number): number {
   const dRanchMain = distToSegment(x, z, 0, 2900, SITES.ranch.x, SITES.ranch.z);
   const dCamp = distToSegment(x, z, 0, 4600, -120, 4600);
   const dEast = distToSegment(x, z, 0, 0, 1580, -320);
-  const dTown = distToSegment(x, z, 0, 0, SITES.town.x, SITES.town.z);
-  const d = Math.min(dNS, dW, dJumbo, dSheds, dRanch, dRanchMain, dCamp, dEast, dTown);
+  const dTown = distToSegment(x, z, 0, 0, 11000, -11000);
+  const dPerimSW = distToSegment(x, z, SITES.w10000.x, SITES.w10000.z, SITES.s10000.x, SITES.s10000.z);
+  const dPerimNW = distToSegment(x, z, SITES.w10000.x, SITES.w10000.z, SITES.n10000.x, SITES.n10000.z);
+  const dWestSpur = distToSegment(x, z, SITES.weststop.x, SITES.weststop.z, SITES.weststop.x, 42);
+  const dNorthSpur = distToSegment(x, z, SITES.northsiding.x, SITES.northsiding.z, 42, SITES.northsiding.z);
+  const d = Math.min(
+    dNS,
+    dW,
+    dJumbo,
+    dSheds,
+    dRanch,
+    dRanchMain,
+    dCamp,
+    dEast,
+    dTown,
+    dPerimSW,
+    dPerimNW,
+    dWestSpur,
+    dNorthSpur
+  );
   return 1.0 - smoothstep(4.2, 8.8, d);
 }
 
@@ -87,6 +105,16 @@ export function getTributaryZ(x: number): number {
 }
 
 /**
+ * Centerline Z of West Timber Creek flowing SE from western foothills across the SW perimeter road
+ * at (-4772, 4372) for Bridge #4, joining the Main River south of GZ.
+ */
+export function getWestCreekZ(x: number): number {
+  const bridgePin = smoothstep(45, 220, Math.abs(x + 4772));
+  const wander = Math.sin(x * 0.0018) * 32 * bridgePin;
+  return 3850.72 + (-2600 - x) * 0.24 + wander;
+}
+
+/**
  * Site clearing protection [0 = protected flat site, 1 = open terrain] so rivers never flood buildings.
  */
 function getSiteProtectionMask(x: number, z: number): number {
@@ -95,9 +123,12 @@ function getSiteProtectionMask(x: number, z: number): number {
     [SITES.jumbo.x, SITES.jumbo.z, 130],
     [SITES.sheds.x, SITES.sheds.z, 150],
     [SITES.ranch.x, SITES.ranch.z, 160],
+    [SITES.weststop.x, SITES.weststop.z, 165],
+    [SITES.northsiding.x, SITES.northsiding.z, 165],
     [SITES.s10000.x, SITES.s10000.z, 220],
-    [SITES.w10000.x, SITES.w10000.z, 190],
-    [SITES.n10000.x, SITES.n10000.z, 190],
+    [SITES.w10000.x, SITES.w10000.z, 195],
+    [SITES.n10000.x, SITES.n10000.z, 195],
+    [SITES.southstation.x, SITES.southstation.z, 160],
     [-120, 4600, 160],
     [1580, -320, 125],
     [0, -800, 120],
@@ -127,16 +158,24 @@ export function getRiverMask(x: number, z: number, mapId: MapId = 'desert'): num
   const dMain = Math.abs(x - getMainRiverX(z));
   const mainMask = 1.0 - smoothstep(16.0, 36.0, dMain);
 
-  // East Pine Creek tributary (from NE mountain foothills x=11200 down to confluence at Main River)
+  // East Pine Creek tributary (from NE mountain foothills x=16000 down to confluence at Main River)
   let tribMask = 0;
   const rxAtZ = getMainRiverX(z);
-  if (x > rxAtZ - 12 && x < 11600) {
+  if (x > rxAtZ - 12 && x < 16000) {
     const dTrib = Math.abs(z - getTributaryZ(x));
-    const endFade = smoothstep(rxAtZ - 12, rxAtZ + 12, x) * (1.0 - smoothstep(9400, 11600, x));
+    const endFade = smoothstep(rxAtZ - 12, rxAtZ + 12, x) * (1.0 - smoothstep(13800, 16000, x));
     tribMask = (1.0 - smoothstep(11.0, 26.0, dTrib)) * endFade;
   }
 
-  return Math.max(mainMask, tribMask) * protect;
+  // West Timber Creek tributary (from western foothills x=-14500 down to confluence at Main River)
+  let westMask = 0;
+  if (x < rxAtZ + 12 && x > -14500) {
+    const dWest = Math.abs(z - getWestCreekZ(x));
+    const endFade = smoothstep(rxAtZ + 12, rxAtZ - 12, x) * (1.0 - smoothstep(-12200, -14500, x));
+    westMask = (1.0 - smoothstep(11.0, 26.0, dWest)) * endFade;
+  }
+
+  return Math.max(mainMask, tribMask, westMask) * protect;
 }
 
 /**
@@ -247,9 +286,12 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
     [SITES.jumbo.x, SITES.jumbo.z, 72, 145, 0.5],
     [SITES.sheds.x, SITES.sheds.z, 84, 165, 0.0],
     [SITES.ranch.x, SITES.ranch.z, 92, 175, 3.0],
+    [SITES.weststop.x, SITES.weststop.z, 86, 165, 4.0],
+    [SITES.northsiding.x, SITES.northsiding.z, 86, 165, 4.0],
     [SITES.s10000.x, SITES.s10000.z, 150, 260, 12.0],
-    [SITES.w10000.x, SITES.w10000.z, 120, 220, 4.0],
-    [SITES.n10000.x, SITES.n10000.z, 120, 220, 4.0],
+    [SITES.w10000.x, SITES.w10000.z, 125, 225, 4.0],
+    [SITES.n10000.x, SITES.n10000.z, 125, 225, 4.0],
+    [SITES.southstation.x, SITES.southstation.z, 95, 185, 14.0],
     [-120, 4600, 90, 175, 4.0],
     [1580, -320, 62, 135, 0.0],
     [0, -800, 58, 125, 0.0],
@@ -524,8 +566,8 @@ function buildVoxelTerrainPatch(
  * Builds the 3D river & tributary water mesh strictly along carved river corridors in river_valley.
  */
 function buildRiverWaterGeo(): THREE.BufferGeometry {
-  const cell = 16.0;
-  const maxQuads = 30000;
+  const cell = 18.0;
+  const maxQuads = 48000;
   const positions = new Float32Array(maxQuads * 4 * 3);
   const uvs = new Float32Array(maxQuads * 4 * 2);
   const indices = new Uint32Array(maxQuads * 6);
@@ -572,8 +614,8 @@ function buildRiverWaterGeo(): THREE.BufferGeometry {
     iCursor += 6;
   };
 
-  // Scan along Main N-S river corridor [-24000 .. +24000]
-  for (let z = -24000; z <= 24000; z += cell) {
+  // Scan along Main N-S river corridor [-36000 .. +36000]
+  for (let z = -36000; z <= 36000; z += cell) {
     const iz = Math.floor(z / cell);
     const rx = getMainRiverX(z);
     const ixMin = Math.floor((rx - 44) / cell);
@@ -583,12 +625,23 @@ function buildRiverWaterGeo(): THREE.BufferGeometry {
     }
   }
 
-  // Scan along East Pine Creek tributary [-360 .. 11500]
-  for (let x = -360; x <= 11500; x += cell) {
+  // Scan along East Pine Creek tributary [-360 .. 16000]
+  for (let x = -360; x <= 16000; x += cell) {
     const ix = Math.floor(x / cell);
     const tz = getTributaryZ(x);
     const izMin = Math.floor((tz - 34) / cell);
     const izMax = Math.floor((tz + 34) / cell);
+    for (let iz = izMin; iz <= izMax; iz++) {
+      pushCell(ix, iz);
+    }
+  }
+
+  // Scan along West Timber Creek tributary [-14500 .. -180]
+  for (let x = -14500; x <= -180; x += cell) {
+    const ix = Math.floor(x / cell);
+    const wz = getWestCreekZ(x);
+    const izMin = Math.floor((wz - 34) / cell);
+    const izMax = Math.floor((wz + 34) / cell);
     for (let iz = izMin; iz <= izMax; iz++) {
       pushCell(ix, iz);
     }
@@ -616,16 +669,14 @@ function buildCompositeTreeGeometry(): THREE.BufferGeometry {
 
   const foliageVB = new VoxelBuilder(778900);
   const foliageTiers: Array<[number, number, number, number]> = [
-    [0.21, 0.20, 0.60, 0x94a390],
-    [0.37, 0.19, 0.49, 0xa2b29e],
-    [0.53, 0.18, 0.38, 0xb0c0ac],
-    [0.68, 0.17, 0.27, 0xbeceb9],
-    [0.82, 0.14, 0.17, 0xcadac5],
+    [0.24, 0.24, 0.62, 0x94a390],
+    [0.45, 0.22, 0.46, 0xa8b8a4],
+    [0.65, 0.20, 0.31, 0xbeceb9],
   ];
   for (const [ty, th, tw, col] of foliageTiers) {
     foliageVB.addCentered(0, ty, 0, tw, th, tw, col, 0.06);
   }
-  foliageVB.addCentered(0, 0.93, 0, 0.10, 0.10, 0.10, 0xd4e4ce, 0.04);
+  foliageVB.addCentered(0, 0.85, 0, 0.16, 0.17, 0.16, 0xd4e4ce, 0.04);
   const foliageGeo = foliageVB.build();
 
   const tPos = trunkGeo.attributes.position.array as Float32Array;
@@ -969,7 +1020,12 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     [SITES.jumbo.x, SITES.jumbo.z, 76],
     [SITES.sheds.x, SITES.sheds.z, 84],
     [SITES.ranch.x, SITES.ranch.z, 92],
+    [SITES.weststop.x, SITES.weststop.z, 86],
+    [SITES.northsiding.x, SITES.northsiding.z, 86],
     [SITES.s10000.x, SITES.s10000.z, 98],
+    [SITES.w10000.x, SITES.w10000.z, 88],
+    [SITES.n10000.x, SITES.n10000.z, 88],
+    [SITES.southstation.x, SITES.southstation.z, 80],
     [SITES.town.x, SITES.town.z, 125],
   ];
   for (const [px, pz, half] of localPads) {
@@ -1116,7 +1172,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   scrubGeo.translate(0, 0.5, 0);
   disposableGeos.push(scrubGeo);
 
-  const scrubCount = isValley ? 4200 : 6200;
+  const scrubCount = isValley ? 2600 : 3800;
   const scrubMat = new THREE.ShaderMaterial({
     uniforms: scrubUniforms,
     vertexShader: /* glsl */ `
@@ -1134,6 +1190,11 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       varying float vDist;
 
       void main() {
+        float dCam = length(aOffset.xz - cameraPosition.xz);
+        if (dCam > 12000.0) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
         float rGZ = length(aOffset.xz);
         float vaporized = step(rGZ, uFireballRadius * 1.05 + 4.0) * step(1.0, uFireballRadius);
         vec3 p = position * aScale * (1.0 - vaporized);
@@ -1225,12 +1286,17 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     : [0x7c6c5d, 0x6b5d51, 0x8d7b6a, 0x5f5349];
 
   const clusters: Array<[number, number, number, number, number]> = [
-    [0, 0, 28, 220, 0.28],
-    [SITES.jumbo.x, SITES.jumbo.z, 22, 160, 0.12],
-    [SITES.sheds.x, SITES.sheds.z, 28, 175, 0.12],
-    [SITES.ranch.x, SITES.ranch.z, 32, 185, 0.12],
-    [SITES.s10000.x, SITES.s10000.z, 32, 195, 0.12],
-    [0, 0, 220, 4200, 0.24],
+    [0, 0, 28, 220, 0.22],
+    [SITES.jumbo.x, SITES.jumbo.z, 24, 160, 0.09],
+    [SITES.sheds.x, SITES.sheds.z, 28, 175, 0.09],
+    [SITES.ranch.x, SITES.ranch.z, 32, 185, 0.09],
+    [SITES.weststop.x, SITES.weststop.z, 32, 185, 0.06],
+    [SITES.northsiding.x, SITES.northsiding.z, 32, 185, 0.06],
+    [SITES.s10000.x, SITES.s10000.z, 36, 195, 0.08],
+    [SITES.w10000.x, SITES.w10000.z, 36, 200, 0.05],
+    [SITES.n10000.x, SITES.n10000.z, 36, 200, 0.05],
+    [0, 0, 220, 4200, 0.14],
+    [0, 0, 4200, 9500, 0.07],
   ];
 
   let placed = 0;
@@ -1336,7 +1402,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   instGeo.setAttribute('aColor', new THREE.InstancedBufferAttribute(cols, 3));
   instGeo.setAttribute('aKind', new THREE.InstancedBufferAttribute(kinds, 1));
   instGeo.instanceCount = placed;
-  instGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 18000);
+  instGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 24000);
 
   const scrubMesh = new THREE.Mesh(instGeo, scrubMat);
   scrubMesh.frustumCulled = false;
@@ -1347,7 +1413,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     const baseTreeGeo = buildCompositeTreeGeometry();
     disposableGeos.push(baseTreeGeo);
 
-    const treeCount = 18000;
+    const treeCount = 9000;
     const tOffsets = new Float32Array(treeCount * 3);
     const tScales = new Float32Array(treeCount * 3);
     const tTints = new Float32Array(treeCount * 3);
@@ -1356,31 +1422,38 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
 
     const treeClearings: Array<[number, number, number]> = [
       [0, 0, 74],
-      [SITES.jumbo.x, SITES.jumbo.z, 36],
-      [SITES.sheds.x, SITES.sheds.z, 42],
-      [SITES.ranch.x, SITES.ranch.z, 44],
+      [SITES.jumbo.x, SITES.jumbo.z, 38],
+      [SITES.sheds.x, SITES.sheds.z, 44],
+      [SITES.ranch.x, SITES.ranch.z, 46],
       [SITES.town.x, SITES.town.z, 114],
+      [SITES.weststop.x, SITES.weststop.z, 48],
+      [SITES.northsiding.x, SITES.northsiding.z, 48],
       [SITES.s10000.x, SITES.s10000.z, 68],
-      [SITES.w10000.x, SITES.w10000.z, 34],
-      [SITES.n10000.x, SITES.n10000.z, 34],
+      [SITES.w10000.x, SITES.w10000.z, 54],
+      [SITES.n10000.x, SITES.n10000.z, 54],
+      [SITES.southstation.x, SITES.southstation.z, 44],
       [-120, 4600, 46],
       [1580, -320, 30],
       [0, -800, 26],
-      [-325, 155, 32], // Sawmill clearing
-      [-260, 0, 40], // Bridge 1
-      [440, -440, 40], // Bridge 2
-      [0, -286, 32], // Bridge 3
+      [-325, 155, 34], // Sawmill clearing
+      [-260, 0, 42], // Bridge 1
+      [440, -440, 42], // Bridge 2
+      [0, -286, 34], // Bridge 3
+      [-4772, 4372, 42], // Bridge 4
     ];
 
     const treeZones: Array<[number, number, number, number, number]> = [
-      [-260, 0, 42, 520, 0.08], // West river corridor near GZ
-      [440, -440, 40, 520, 0.07], // East Pine Creek corridor
-      [0, 0, 85, 1600, 0.20], // Dense inner forest & blowdown showcase zone
-      [SITES.town.x, SITES.town.z, 114, 720, 0.07], // Town woodland belt
-      [SITES.ranch.x, SITES.ranch.z, 46, 600, 0.05], // Ranch groves
-      [SITES.s10000.x, SITES.s10000.z, 70, 680, 0.05], // S-10000 pine belt
-      [0, 0, 1600, 5800, 0.24], // Broad mid-valley timberland
-      [0, 0, 5800, 16500, 0.24], // Outer valley & lower mountain slopes
+      [-260, 0, 42, 520, 0.06], // West river corridor near GZ
+      [440, -440, 40, 520, 0.06], // East Pine Creek corridor
+      [-4772, 4372, 42, 620, 0.05], // West Timber Creek corridor
+      [0, 0, 85, 1600, 0.16], // Dense inner forest & blowdown showcase zone
+      [SITES.town.x, SITES.town.z, 114, 720, 0.06], // Town woodland belt
+      [SITES.ranch.x, SITES.ranch.z, 46, 600, 0.04], // Ranch groves
+      [SITES.weststop.x, SITES.weststop.z, 50, 580, 0.04], // West Stop pines
+      [SITES.northsiding.x, SITES.northsiding.z, 50, 580, 0.04], // North Siding pines
+      [SITES.s10000.x, SITES.s10000.z, 70, 680, 0.04], // S-10000 pine belt
+      [0, 0, 1600, 6200, 0.21], // Broad mid-valley timberland
+      [0, 0, 6200, 24000, 0.24], // Outer valley & mountain timber slopes
     ];
 
     const palTree = [0x33532d, 0x2c4827, 0x3b5e32, 0x456638, 0x274023, 0x365934];
@@ -1421,7 +1494,8 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       const y = getContinuousTerrainHeight(x, z, mapId) - 0.15;
       if (y < WATER_Y + 0.35 || y > 480) continue;
 
-      const h = 7.5 + tRand() * 13.5;
+      const outerBoost = Math.hypot(x, z) > 1600 ? 1.12 : 1.0;
+      const h = (7.5 + tRand() * 13.5) * outerBoost;
       const w = h * (0.46 + tRand() * 0.26);
       tOffsets[tPlaced * 3] = x;
       tOffsets[tPlaced * 3 + 1] = y;
@@ -1452,7 +1526,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     treeInstGeo.setAttribute('aYaw', new THREE.InstancedBufferAttribute(tYaws, 1));
     treeInstGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(tSeeds, 2));
     treeInstGeo.instanceCount = tPlaced;
-    treeInstGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 20, 0), 22000);
+    treeInstGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 20, 0), 28000);
     disposableGeos.push(treeInstGeo);
 
     const treeMat = new THREE.ShaderMaterial({
@@ -1480,6 +1554,11 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         varying float vDist;
 
         void main() {
+          float dCam = length(aOffset.xz - cameraPosition.xz);
+          if (dCam > 19000.0) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
           float rGZ = length(aOffset.xz);
           float vaporized = step(rGZ, uFireballRadius * 1.08 + 5.0) * step(1.0, uFireballRadius);
           float isFoliage = step(0.5, aPart);
