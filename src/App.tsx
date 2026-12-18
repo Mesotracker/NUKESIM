@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  ChevronLeft,
   ChevronRight,
   Crosshair,
   LogOut,
@@ -23,7 +24,6 @@ import {
   MapId,
   NUKE_YIELDS,
   NukeYieldId,
-  RECORDING_CAMERAS,
   RecCameraId,
   TIME_MAX,
   TIME_SCALE_OPTIONS,
@@ -34,6 +34,7 @@ import {
   formatDistance,
   formatMWTClock,
   formatTPlus,
+  getRecordingCamerasForMap,
   getVantagePointsForMap,
   resolveRecordingCamera,
   sliderToTime,
@@ -174,6 +175,8 @@ export function App() {
   simTimeRef.current = hud.t;
   const mapIdRef = useRef<MapId>(hud.mapId);
   mapIdRef.current = hud.mapId;
+  const pipCamIdRef = useRef<RecCameraId>(hud.pipCamId);
+  pipCamIdRef.current = hud.pipCamId;
 
   useEffect(() => {
     const el = mountRef.current;
@@ -267,11 +270,19 @@ export function App() {
     engineRef.current?.setPipEnabled(true);
   }, []);
 
-  const handleCyclePipCam = useCallback(() => {
-    const idx = RECORDING_CAMERAS.findIndex((c) => c.id === hud.pipCamId);
-    const next = RECORDING_CAMERAS[(idx + 1) % RECORDING_CAMERAS.length];
-    if (next) engineRef.current?.setPipCamera(next.id);
-  }, [hud.pipCamId]);
+  const handleCyclePipCam = useCallback(
+    (dir: 1 | -1 = 1) => {
+      const cams = getRecordingCamerasForMap(mapIdRef.current);
+      if (cams.length === 0) return;
+      const idx = Math.max(
+        0,
+        cams.findIndex((c) => c.id === hud.pipCamId)
+      );
+      const next = cams[(idx + dir + cams.length) % cams.length];
+      if (next) engineRef.current?.setPipCamera(next.id);
+    },
+    [hud.pipCamId]
+  );
 
   useEffect(() => {
     if (!showPeople && !showCams) return;
@@ -344,10 +355,21 @@ export function App() {
         engineRef.current?.toggleMute();
       } else if (e.key === 'd' || e.key === 'D') {
         setShowData((v) => !v);
+      } else if (e.key === '[' || e.key === ']') {
+        const cams = getRecordingCamerasForMap(mapIdRef.current);
+        if (cams.length > 0) {
+          const idx = Math.max(
+            0,
+            cams.findIndex((c) => c.id === pipCamIdRef.current)
+          );
+          const dir = e.key === ']' ? 1 : -1;
+          const next = cams[(idx + dir + cams.length) % cams.length];
+          if (next) engineRef.current?.setPipCamera(next.id);
+        }
       } else if (
         !engineRef.current?.isPossessing() &&
         !engineRef.current?.isFlying() &&
-        /^[0-9savkewngSAVKEWNG]$/.test(e.key)
+        /^[0-9savkewngtiuhSAVKEWNGTIUH]$/.test(e.key)
       ) {
         const vp = getVantagePointsForMap(mapIdRef.current).find(
           (v) => v.key.toLowerCase() === e.key.toLowerCase()
@@ -372,11 +394,12 @@ export function App() {
     hud.cameraArrivalS <= TIME_MAX ? timeToSlider(hud.cameraArrivalS) * 100 : null;
   const shockEta = Math.max(0, hud.cameraArrivalS - hud.t);
   const isPreZeroPaused = !hud.playing && hud.t <= 0;
+  const mapRecCams = getRecordingCamerasForMap(hud.mapId);
   const activeRecDef = hud.activeRecCamId
-    ? RECORDING_CAMERAS.find((c) => c.id === hud.activeRecCamId) ?? null
+    ? mapRecCams.find((c) => c.id === hud.activeRecCamId) ?? null
     : null;
   const activeRecMeta = activeRecDef ? resolveRecordingCamera(activeRecDef, hud.mapId) : null;
-  const pipCamDef = RECORDING_CAMERAS.find((c) => c.id === hud.pipCamId) ?? RECORDING_CAMERAS[0];
+  const pipCamDef = mapRecCams.find((c) => c.id === hud.pipCamId) ?? mapRecCams[0];
   const pipCamMeta = resolveRecordingCamera(pipCamDef, hud.mapId);
   const mapVantages = getVantagePointsForMap(hud.mapId);
   const mapPeople = getPeopleForMap(hud.mapId);
@@ -727,7 +750,7 @@ export function App() {
                 </button>
               </div>
               <div className="mt-1 space-y-1">
-                {RECORDING_CAMERAS.map((cam) => {
+                {mapRecCams.map((cam) => {
                   const meta = resolveRecordingCamera(cam, hud.mapId);
                   const isFull = hud.activeRecCamId === cam.id;
                   const isPip = hud.pipEnabled && hud.pipCamId === cam.id && !hud.activeRecCamId;
@@ -871,8 +894,16 @@ export function App() {
             <div className="flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
-                onClick={handleCyclePipCam}
-                title="Next archival camera"
+                onClick={() => handleCyclePipCam(-1)}
+                title="Previous archival camera ([)"
+                className="rounded p-0.5 text-stone-400 hover:bg-white/10 hover:text-stone-100 cursor-pointer"
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCyclePipCam(1)}
+                title="Next archival camera (])"
                 className="rounded p-0.5 text-stone-400 hover:bg-white/10 hover:text-stone-100 cursor-pointer"
               >
                 <ChevronRight className="w-3 h-3" />
@@ -1004,7 +1035,7 @@ export function App() {
                 {hud.flightCamMode === 'chase' ? 'CHASE (V)' : 'COCKPIT (V)'}
               </button>
               <span className="hidden md:inline text-stone-400">
-                A/D Bank & Turn · W/S Pitch · Q/E Throttle · Shift WEP · Drag Yoke · Esc Exit
+                WASD/Arrows Steer · Q/E Throttle · Shift WEP · Drag Orbit View · V Cam · Esc Exit
               </span>
             </div>
           )}

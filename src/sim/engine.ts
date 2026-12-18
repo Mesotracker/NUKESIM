@@ -13,7 +13,6 @@ import {
   MAP_OPTIONS,
   MapId,
   NukeYieldId,
-  RECORDING_CAMERAS,
   RecCameraId,
   RecordingCameraDef,
   SITES,
@@ -25,6 +24,7 @@ import {
   evaluateBlastState,
   getAutoTimeScale,
   getPeakOverpressurePsi,
+  getRecordingCamerasForMap,
   getShockArrivalTime,
   getVantagePointsForMap,
   getYieldConfig,
@@ -382,6 +382,8 @@ export class TrinityEngine {
   private planePitchRate = 0;
   private planeTurbulenceTimer = -1;
   private planeTurbulenceStrength = 0;
+  private flightOrbitYaw = 0;
+  private flightOrbitPitch = 0;
   private readonly _chaseCamPos = new THREE.Vector3();
   private readonly _chaseCamTarget = new THREE.Vector3();
 
@@ -402,6 +404,7 @@ export class TrinityEngine {
   private playing = false;
   private timeScaleMode: TimeScaleMode = 'auto';
   private wallTime = 0;
+  private fireAnimTime = 0;
   private lastFrameMs = 0;
   private rafId = 0;
   private lastHudPushMs = 0;
@@ -427,6 +430,8 @@ export class TrinityEngine {
   private _recTarget = new THREE.Vector3();
   private _planeFwd = new THREE.Vector3();
   private _planeUp = new THREE.Vector3();
+  private _planeRight = new THREE.Vector3();
+  private _camLookDir = new THREE.Vector3();
   private _planeQuat = new THREE.Quaternion();
   private _planeEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private _planeCamPos = new THREE.Vector3();
@@ -657,12 +662,17 @@ export class TrinityEngine {
     const cPlY = gzY;
     const cDtY = getTerrainHeight(365, -420, this.activeMapId);
     const cPkY = getTerrainHeight(520, 520, this.activeMapId);
+    const cStY = getTerrainHeight(-748, 985, this.activeMapId);
     const cMtY = getTerrainHeight(1200, -720, this.activeMapId);
+    const cInY = getTerrainHeight(1640, 1520, this.activeMapId);
     const cBrY = getTerrainHeight(-1635, 44, this.activeMapId);
-    const cSeY = getTerrainHeight(2890, 120, this.activeMapId);
-    const cSwY = getTerrainHeight(-2780, 480, this.activeMapId);
-    const cSnY = getTerrainHeight(120, -2900, this.activeMapId);
-    const cSkY = getTerrainHeight(-2950, 2950, this.activeMapId);
+    const cApY = getTerrainHeight(3050, -2420, this.activeMapId);
+    const cSeY = getTerrainHeight(4740, 120, this.activeMapId);
+    const cSwY = getTerrainHeight(-4680, 480, this.activeMapId);
+    const cSnY = getTerrainHeight(140, -4760, this.activeMapId);
+    const cSsY = getTerrainHeight(-140, 4760, this.activeMapId);
+    const cSkY = getTerrainHeight(-4850, 4850, this.activeMapId);
+    const cChY = getTerrainHeight(-2250, 2250, this.activeMapId);
 
     return {
       auto: {
@@ -716,9 +726,19 @@ export class TrinityEngine {
         target: new THREE.Vector3(80, cPlY + 48.0, 40),
         fov: 48,
       },
+      city_stadium: {
+        pos: new THREE.Vector3(-748, cStY + 38.0, 985),
+        target: new THREE.Vector3(-200, cPlY + 52.0, 240),
+        fov: 48,
+      },
       city_midtown: {
         pos: new THREE.Vector3(1200, cMtY + 22.0, -720),
         target: new THREE.Vector3(120, cPlY + 58.0, -80),
+        fov: 48,
+      },
+      city_industrial: {
+        pos: new THREE.Vector3(1640, cInY + 38.0, 1520),
+        target: new THREE.Vector3(750, cPlY + 65.0, 720),
         fov: 48,
       },
       city_bridge: {
@@ -726,25 +746,40 @@ export class TrinityEngine {
         target: new THREE.Vector3(-350, cPlY + 55.0, 0),
         fov: 48,
       },
+      city_airport: {
+        pos: new THREE.Vector3(3050, cApY + 46.0, -2420),
+        target: new THREE.Vector3(1400, cPlY + 65.0, -1100),
+        fov: 46,
+      },
       city_suburbs_e: {
-        pos: new THREE.Vector3(2890, cSeY + 14.0, 120),
-        target: new THREE.Vector3(1200, cPlY + 65.0, 20),
+        pos: new THREE.Vector3(4740, cSeY + 18.0, 120),
+        target: new THREE.Vector3(1800, cPlY + 75.0, 20),
         fov: 48,
       },
       city_suburbs_w: {
-        pos: new THREE.Vector3(-2780, cSwY + 14.0, 480),
-        target: new THREE.Vector3(-800, cPlY + 65.0, 80),
+        pos: new THREE.Vector3(-4680, cSwY + 18.0, 480),
+        target: new THREE.Vector3(-1400, cPlY + 75.0, 80),
         fov: 48,
       },
       city_suburbs_n: {
-        pos: new THREE.Vector3(120, cSnY + 14.0, -2900),
-        target: new THREE.Vector3(0, cPlY + 70.0, -600),
+        pos: new THREE.Vector3(140, cSnY + 18.0, -4760),
+        target: new THREE.Vector3(0, cPlY + 80.0, -1400),
+        fov: 48,
+      },
+      city_suburbs_s: {
+        pos: new THREE.Vector3(-140, cSsY + 18.0, 4760),
+        target: new THREE.Vector3(0, cPlY + 80.0, 1400),
         fov: 48,
       },
       city_skyline: {
-        pos: new THREE.Vector3(-2950, cSkY + 290.0, 2950),
-        target: new THREE.Vector3(0, cPlY + 75.0, 0),
-        fov: 42,
+        pos: new THREE.Vector3(-4850, cSkY + 410.0, 4850),
+        target: new THREE.Vector3(0, cPlY + 90.0, 0),
+        fov: 40,
+      },
+      city_chopper: {
+        pos: new THREE.Vector3(-2250, cChY + 410.0, 2250),
+        target: new THREE.Vector3(0, cPlY + 95.0, 0),
+        fov: 44,
       },
       highway4k: {
         pos: new THREE.Vector3(-4024, hY + 9.5, -135),
@@ -835,9 +870,9 @@ export class TrinityEngine {
       if (!this.lookDragging) return;
       const dx = event.clientX - this.lastLookX;
       const dy = event.clientY - this.lastLookY;
-      // Mouse drag acts as flight yoke: horizontal banks wings, vertical pitches elevator
-      this.planeRoll = clamp(this.planeRoll + dx * 0.0048, -1.18, 1.18);
-      this.planePitch = clamp(this.planePitch - dy * 0.0030, -0.98, 0.98);
+      // Mouse drag strictly orbits/looks camera without steering the aircraft
+      this.flightOrbitYaw -= dx * 0.0042;
+      this.flightOrbitPitch = clamp(this.flightOrbitPitch + dy * 0.0032, -1.25, 1.25);
       this.lastLookX = event.clientX;
       this.lastLookY = event.clientY;
       return;
@@ -967,9 +1002,11 @@ export class TrinityEngine {
   public toggleFlightCameraMode(): void {
     if (!this.flightActive) return;
     this.flightCamMode = this.flightCamMode === 'chase' ? 'cockpit' : 'chase';
+    this.flightOrbitYaw = 0;
+    this.flightOrbitPitch = 0;
     this.camera.fov = this.flightCamMode === 'cockpit' ? 68 : 56;
     this.camera.updateProjectionMatrix();
-    this.updateFlightCamera();
+    this.updateFlightCamera(1.0);
     this.pushHud(true);
   }
 
@@ -1000,6 +1037,8 @@ export class TrinityEngine {
     this.planePitchRate = 0;
     this.planeTurbulenceTimer = -1;
     this.planeTurbulenceStrength = 0;
+    this.flightOrbitYaw = 0;
+    this.flightOrbitPitch = 0;
 
     this.flightActive = true;
     this.flightCamMode = 'chase';
@@ -1084,8 +1123,8 @@ export class TrinityEngine {
     const targetRollRate = bankInput * 1.15 * controlAuth;
     this.planeRollRate = lerp(this.planeRollRate, targetRollRate, 1 - Math.exp(-rawDt * 6.5));
     this.planeRoll = clamp(this.planeRoll + this.planeRollRate * rawDt, -1.18, 1.18);
-    if (bankInput === 0 && !this.lookDragging) {
-      // Heavy bomber gently levels wings slowly when controls released
+    if (bankInput === 0) {
+      // Heavy bomber gently levels wings slowly when A/D controls are released
       this.planeRoll *= Math.exp(-rawDt * 0.24);
     }
 
@@ -1150,20 +1189,40 @@ export class TrinityEngine {
     this._planeUp.set(0, 1, 0).applyQuaternion(this._planeQuat);
     // Blend world up and aircraft up for smooth horizon clarity
     this._planeUp.lerp(THREE.Object3D.DEFAULT_UP, 0.68).normalize();
+    this._planeRight.crossVectors(this._planeFwd, this._planeUp).normalize();
 
     if (this.flightCamMode === 'cockpit') {
-      this._planeCamPos.copy(this.planePos).addScaledVector(this._planeFwd, 15.6).addScaledVector(this._planeUp, 1.15);
-      this._planeCamTarget.copy(this._planeCamPos).addScaledVector(this._planeFwd, 220);
-    } else {
-      // Standoff cinematic chase camera with gentle inertial lag
+      const cosY = Math.cos(this.flightOrbitYaw);
+      const sinY = Math.sin(this.flightOrbitYaw);
+      const cosV = Math.cos(this.flightOrbitPitch);
+      const sinV = Math.sin(this.flightOrbitPitch);
+      this._camLookDir
+        .set(0, 0, 0)
+        .addScaledVector(this._planeFwd, cosY * cosV)
+        .addScaledVector(this._planeRight, -sinY * cosV)
+        .addScaledVector(this._planeUp, -sinV)
+        .normalize();
       this._planeCamPos
         .copy(this.planePos)
-        .addScaledVector(this._planeFwd, -74)
-        .addScaledVector(this._planeUp, 19.5);
+        .addScaledVector(this._planeFwd, 15.6)
+        .addScaledVector(this._planeUp, 1.15);
+      this._planeCamTarget.copy(this._planeCamPos).addScaledVector(this._camLookDir, 220);
+    } else {
+      // Orbitable standoff chase camera controlled independently via mouse drag
+      const dist = 78;
+      const az = this.planeYaw + Math.PI + this.flightOrbitYaw;
+      const el = clamp(0.24 + this.flightOrbitPitch, -0.55, 1.25);
+      const horizDist = Math.cos(el) * dist;
+      const vertDist = Math.sin(el) * dist;
+      this._planeCamPos.set(
+        this.planePos.x + Math.sin(az) * horizDist,
+        this.planePos.y + vertDist,
+        this.planePos.z + Math.cos(az) * horizDist
+      );
       this._planeCamTarget
         .copy(this.planePos)
-        .addScaledVector(this._planeFwd, 54)
-        .addScaledVector(this._planeUp, 3.5);
+        .addScaledVector(this._planeFwd, 24 * Math.cos(this.flightOrbitYaw))
+        .addScaledVector(this._planeUp, 3.0);
     }
 
     const gnd = getTerrainHeight(this._planeCamPos.x, this._planeCamPos.z, this.activeMapId);
@@ -1346,6 +1405,7 @@ export class TrinityEngine {
 
   public reset(): void {
     this.playing = false;
+    this.fireAnimTime = 0;
     this.setTime(-3.0);
   }
 
@@ -1444,6 +1504,14 @@ export class TrinityEngine {
     this.presets = this.buildPresets();
     if (!getVantagePointsForMap(mapId).some((vp) => vp.id === this.activeVantage)) {
       this.activeVantage = 'auto';
+    }
+    const mapCams = getRecordingCamerasForMap(mapId);
+    if (this.activeRecCamId && !mapCams.some((c) => c.id === this.activeRecCamId)) {
+      this.activeRecCamId = null;
+      this.controls.enabled = true;
+    }
+    if (!mapCams.some((c) => c.id === this.pipCamId)) {
+      this.pipCamId = mapCams[0]?.id ?? 'fastax';
     }
     this.applyPreset(this.activeVantage, true);
     this.lastPipRenderMs = -1000;
@@ -1587,14 +1655,26 @@ export class TrinityEngine {
     return parseFloat(this.timeScaleMode);
   }
 
+  private computeChopperPos(out: THREE.Vector3): THREE.Vector3 {
+    const ang = 0.85 + Math.max(0, this.simTime) * 0.045 + this.fireAnimTime * 0.03;
+    const x = Math.cos(ang) * 2800;
+    const z = Math.sin(ang) * 2800;
+    const gy = getTerrainHeight(x, z, this.activeMapId);
+    return out.set(x, gy + 410, z);
+  }
+
   private getCameraDistFromGZ(): number {
     if (this.activeRecCamId) {
-      const def = RECORDING_CAMERAS.find((c) => c.id === this.activeRecCamId);
+      const def = getRecordingCamerasForMap(this.activeMapId).find((c) => c.id === this.activeRecCamId);
       if (def) {
         if (def.isAerial) {
           return this.flightActive
             ? Math.hypot(this.planePos.x, this.planePos.y - BURST_HEIGHT_M, this.planePos.z)
             : Math.hypot(5940, 2400);
+        }
+        if (def.trackMode === 'chopper_orbit') {
+          this.computeChopperPos(this._recPos);
+          return Math.hypot(this._recPos.x, this._recPos.z);
         }
         const resolved = resolveRecordingCamera(def, this.activeMapId);
         return Math.hypot(resolved.pos[0], resolved.pos[2]);
@@ -1620,11 +1700,17 @@ export class TrinityEngine {
     empBurst: number;
   } {
     const resolved = resolveRecordingCamera(camDef, this.activeMapId);
-    const distM = camDef.isAerial
-      ? this.flightActive
+    let distM: number;
+    if (camDef.isAerial) {
+      distM = this.flightActive
         ? Math.hypot(this.planePos.x, this.planePos.y - BURST_HEIGHT_M, this.planePos.z)
-        : Math.hypot(5940, 2400)
-      : Math.hypot(resolved.pos[0], resolved.pos[2]);
+        : Math.hypot(5940, 2400);
+    } else if (camDef.trackMode === 'chopper_orbit') {
+      this.computeChopperPos(this._recPos);
+      distM = Math.hypot(this._recPos.x, this._recPos.z);
+    } else {
+      distM = Math.hypot(resolved.pos[0], resolved.pos[2]);
+    }
     const arrivalS = getShockArrivalTime(distM, yieldKt);
     const psi = getPeakOverpressurePsi(distM, yieldKt);
     const engulfed =
@@ -1663,11 +1749,15 @@ export class TrinityEngine {
         blast.detonated ? Math.max(resolved.lookAt[1], blast.capCenterY * 0.45) : 120,
         resolved.lookAt[2]
       );
+    } else if (camDef.trackMode === 'chopper_orbit') {
+      this.computeChopperPos(this._recPos);
+      const trackLift = blast.detonated ? blast.capCenterY * 0.40 : 0;
+      this._recTarget.set(resolved.lookAt[0], Math.max(resolved.lookAt[1], trackLift), resolved.lookAt[2]);
     } else {
       const gy = getTerrainHeight(resolved.pos[0], resolved.pos[2], this.activeMapId);
       this._recPos.set(resolved.pos[0], gy + resolved.pos[1], resolved.pos[2]);
       const trackLift =
-        camDef.id === 'fastax' || (camDef.id === 'jumbo' && this.activeMapId !== 'city')
+        camDef.trackMode === 'fixed'
           ? 0
           : blast.detonated
           ? blast.capCenterY * 0.34
@@ -1704,6 +1794,7 @@ export class TrinityEngine {
     this.prevSimTime = this.simTime;
     const effScale = this.getEffectiveTimeScale(this.simTime);
     if (this.playing) {
+      this.fireAnimTime += rawDt;
       // Sub-step tiny crossing of T = 0 so AUTO mode never leaps past the 0.1–16 ms Fastax era!
       if (this.prevSimTime <= 0 && this.prevSimTime + rawDt * effScale > 0 && this.timeScaleMode === 'auto') {
         this.simTime = 0.00012;
@@ -1862,7 +1953,7 @@ export class TrinityEngine {
     this.environment.update(blast, this.wallTime, this.camera.position, dawnProgress);
     this.fire.update(
       blast,
-      this.wallTime,
+      this.fireAnimTime,
       dawnProgress,
       this.environment.fogWest,
       this.environment.fogEast,
@@ -1875,7 +1966,8 @@ export class TrinityEngine {
       this.environment.fogEast,
       this.environment.fogZenith,
       this.wallTime,
-      this.fire.getForestFireState()
+      this.fire.getForestFireState(),
+      this.fireAnimTime
     );
     let flightOverride: B29FlightOverride | null = null;
     if (this.flightActive) {
@@ -1894,11 +1986,13 @@ export class TrinityEngine {
       this.environment.fogEast,
       flightOverride
     );
-    this.town.update(blast, this.wallTime, dawnProgress, this.fire.getRegionBurnState('town'));
+    this.town.update(blast, this.fireAnimTime, dawnProgress, this.fire.getRegionBurnState('town'));
     if (this.activeMapId === 'city') {
       this._cityFires.downtown = this.fire.getRegionBurnState('city_downtown');
       this._cityFires.midtown = this.fire.getRegionBurnState('city_midtown');
       this._cityFires.industrial = this.fire.getRegionBurnState('city_industrial');
+      this._cityFires.stadium = this.fire.getRegionBurnState('city_stadium');
+      this._cityFires.airport = this.fire.getRegionBurnState('city_airport');
       this._cityFires.suburbsE = this.fire.getRegionBurnState('city_suburbs_e');
       this._cityFires.suburbsW = this.fire.getRegionBurnState('city_suburbs_w');
       this._cityFires.suburbsN = this.fire.getRegionBurnState('city_suburbs_n');
@@ -1906,7 +2000,7 @@ export class TrinityEngine {
       this._cityFires.park = this.fire.getRegionBurnState('city_park');
       this.city.update(
         blast,
-        this.wallTime,
+        this.fireAnimTime,
         dawnProgress,
         this.environment.fogWest,
         this.environment.fogEast,
@@ -1914,7 +2008,7 @@ export class TrinityEngine {
       );
     }
     this.highway.update(blast, this.wallTime, dawnProgress);
-    this.coloradoTowns.update(blast, this.wallTime, dawnProgress, [
+    this.coloradoTowns.update(blast, this.fireAnimTime, dawnProgress, [
       this.fire.getRegionBurnState('co_starkville'),
       this.fire.getRegionBurnState('co_salida'),
       this.fire.getRegionBurnState('co_silverton'),
@@ -1946,8 +2040,9 @@ export class TrinityEngine {
     this.filmPass.uniforms.uShockWave.value = shockOpticalPulse;
 
     // 9. Render (main view + optional low-res archival recording camera CRT/PiP feed)
+    const mapCams = getRecordingCamerasForMap(this.activeMapId);
     const feedId = this.activeRecCamId ?? (this.pipEnabled ? this.pipCamId : null);
-    const feedDef = feedId ? RECORDING_CAMERAS.find((c) => c.id === feedId) ?? null : null;
+    const feedDef = feedId ? mapCams.find((c) => c.id === feedId) ?? mapCams[0] ?? null : null;
 
     if (feedDef) {
       const feedResolved = resolveRecordingCamera(feedDef, this.activeMapId);
@@ -2053,10 +2148,11 @@ export class TrinityEngine {
     const possessedState = this.possessedId ? peopleStates[this.possessedId] : undefined;
     const hoveredState = hovered ? peopleStates[hovered.id] : undefined;
 
+    const mapRecCams = getRecordingCamerasForMap(this.activeMapId);
     const activeRecDef = this.activeRecCamId
-      ? RECORDING_CAMERAS.find((c) => c.id === this.activeRecCamId) ?? null
+      ? mapRecCams.find((c) => c.id === this.activeRecCamId) ?? null
       : null;
-    const pipDef = RECORDING_CAMERAS.find((c) => c.id === this.pipCamId) ?? RECORDING_CAMERAS[0];
+    const pipDef = mapRecCams.find((c) => c.id === this.pipCamId) ?? mapRecCams[0];
     const activeRecSig = activeRecDef ? this.computeRecSignal(activeRecDef, blast, yieldCfg.yieldKt) : null;
     const pipSig = this.computeRecSignal(pipDef, blast, yieldCfg.yieldKt);
 

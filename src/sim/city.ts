@@ -23,6 +23,8 @@ export interface CityFireSummaries {
   downtown?: RegionBurnSummary;
   midtown?: RegionBurnSummary;
   industrial?: RegionBurnSummary;
+  stadium?: RegionBurnSummary;
+  airport?: RegionBurnSummary;
   suburbsE?: RegionBurnSummary;
   suburbsW?: RegionBurnSummary;
   suburbsN?: RegionBurnSummary;
@@ -114,6 +116,12 @@ const CITY_FRAG = /* glsl */ `
     return fract((p.x + p.y) * p.z);
   }
 
+  float hash21(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+  }
+
   void main() {
     float ablateGlow = 0.0;
     if (uAblateRadius > 0.5) {
@@ -124,10 +132,68 @@ const CITY_FRAG = /* glsl */ `
     }
 
     vec3 N = normalize(vNormal);
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float rGZ = length(vWorldPos.xz);
     vec3 albedo = vColor;
 
+    // Procedural architectural surface textures (glass curtain wall, brick masonry, limestone ashlar, clapboard, roof shingles)
+    float texFade = 1.0 - smoothstep(180.0, 2600.0, vDist);
+    float glassSpec = 0.0;
+    float glassFresnel = 0.0;
+    if (texFade > 0.02) {
+      float isRoof = step(0.68, abs(N.y));
+      if (isRoof < 0.5) {
+        float wallU = abs(N.x) > 0.55 ? vWorldPos.z : vWorldPos.x;
+        float wallV = vWorldPos.y;
+        float isCurtainGlass = step(0.32, vColor.b) * step(vColor.r * 0.98, vColor.b) * step(11.0, wallV + 100.0 * step(rGZ, 2100.0));
+        float isBrick = step(vColor.b * 1.18, vColor.r) * step(0.34, vColor.r);
+        float isStone = step(0.55, vColor.r) * (1.0 - smoothstep(0.08, 0.20, abs(vColor.r - vColor.b)));
+        float isSuburbWall = step(2150.0, rGZ) * (1.0 - step(10.8, wallV));
+
+        if (isCurtainGlass > 0.5 && isBrick < 0.5) {
+          float mulX = 1.0 - smoothstep(0.0, 0.22, abs(fract(wallU * 0.38) - 0.5));
+          float spandrel = 1.0 - smoothstep(0.0, 0.34, abs(fract(wallV * 0.25) - 0.5));
+          float bayTone = (hash21(vec2(floor(wallU * 0.38), floor(wallV * 0.25))) - 0.5) * 0.16;
+          albedo *= (1.0 + bayTone * texFade);
+          albedo = mix(albedo, vec3(0.46, 0.50, 0.54), clamp(mulX + spandrel * 0.9, 0.0, 1.0) * 0.72 * texFade);
+          float fres = pow(max(0.0001, 1.0 - max(0.0, dot(N, V))), 3.2);
+          glassFresnel = fres * (1.0 - max(mulX, spandrel)) * texFade;
+          glassSpec = 0.65 * (1.0 - max(mulX, spandrel)) * texFade;
+        } else if (isBrick > 0.5) {
+          float row = floor(wallV * 3.1);
+          float col = floor(wallU * 1.55 + mod(row, 2.0) * 0.5);
+          float mortarY = 1.0 - smoothstep(0.0, 0.12, abs(fract(wallV * 3.1) - 0.5));
+          float mortarX = 1.0 - smoothstep(0.0, 0.08, abs(fract(wallU * 1.55 + mod(row, 2.0) * 0.5) - 0.5));
+          float brickVar = (hash21(vec2(col, row)) - 0.5) * 0.16;
+          albedo *= (1.0 + brickVar * texFade);
+          albedo = mix(albedo, albedo * 0.52 + vec3(0.18, 0.16, 0.14), clamp(mortarX + mortarY, 0.0, 1.0) * 0.45 * texFade);
+        } else if (isSuburbWall > 0.5) {
+          float clap = fract(wallV * 2.8);
+          float bevel = smoothstep(0.0, 0.18, clap) * (1.0 - smoothstep(0.84, 1.0, clap) * 0.35);
+          albedo *= mix(1.0, 0.84 + 0.22 * bevel, texFade * 0.72);
+        } else if (isStone > 0.5) {
+          float seamX = 1.0 - smoothstep(0.0, 0.06, abs(fract(wallU * 0.36) - 0.5));
+          float seamY = 1.0 - smoothstep(0.0, 0.08, abs(fract(wallV * 0.72) - 0.5));
+          float blockVar = (hash21(vec2(floor(wallU * 0.36), floor(wallV * 0.72))) - 0.5) * 0.09;
+          float winBand = (1.0 - smoothstep(0.12, 0.42, abs(fract(wallV * 0.24) - 0.5))) *
+                          (1.0 - smoothstep(0.18, 0.38, abs(fract(wallU * 0.36) - 0.5)));
+          albedo *= (1.0 + blockVar * texFade - clamp(seamX + seamY, 0.0, 1.0) * 0.14 * texFade);
+          if (rGZ < 2100.0 && wallV > 3.2) {
+            albedo = mix(albedo, vec3(0.13, 0.16, 0.21), winBand * 0.52 * texFade);
+          }
+        }
+        // Subtle street-level plinth grounding
+        float plinthAO = 1.0 - (1.0 - smoothstep(0.0, 2.8, wallV)) * 0.22 * texFade;
+        albedo *= plinthAO;
+      } else {
+        // Roof texture: shingled courses on pitched suburban homes vs tar-gravel aggregate on urban slabs
+        float rGrain = (hash21(floor(vWorldPos.xz * 2.2)) - 0.5) * 0.14;
+        float shingleLine = (1.0 - smoothstep(0.0, 0.16, abs(fract(vWorldPos.z * 1.9 + vWorldPos.x * 0.2) - 0.5))) * step(2150.0, rGZ);
+        albedo *= (1.0 + (rGrain - shingleLine * 0.16) * texFade);
+      }
+    }
+
     // Directional thermal pulse scorch toward Ground Zero
-    float rGZ = length(vWorldPos.xz);
     vec3 toGZ = rGZ > 0.1 ? normalize(vec3(-vWorldPos.x, 0.0, -vWorldPos.z)) : vec3(1.0, 0.0, 0.0);
     float facing = clamp(dot(N, toGZ) * 0.5 + 0.5, 0.0, 1.0);
     float scorch = (1.0 - smoothstep(uScorchRadius * 0.45, max(uScorchRadius * 1.18, 2200.0), rGZ)) * uThermalDose * 0.58 * facing;
@@ -154,6 +220,9 @@ const CITY_FRAG = /* glsl */ `
       lighting += vec3(1.0, 0.42, 0.09) * fireTot * flicker * wallBounce * 1.38;
     }
 
+    vec3 glassReflCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, reflect(-V, N).x)) * (0.45 + 0.35 * uDawnProgress);
+    vec3 specGlow = glassReflCol * glassFresnel * 0.95 * (1.0 - charPatch);
+
     // Blinding radial nuclear flash illumination
     if (uFlashIntensity > 0.001) {
       vec3 toB = uFireballPos - vWorldPos;
@@ -164,6 +233,10 @@ const CITY_FRAG = /* glsl */ `
       float closeBoost = 1.0 + 1.9 / (1.0 + dB / 700.0);
       lighting += uFireballColor * uFlashIntensity * ndl * atten * closeBoost * 3.05;
       lighting += vec3(0.54, 0.28, 0.88) * uVioletGlow * (0.25 + 0.75 * ndl) * atten * 0.68;
+      if (glassSpec > 0.01) {
+        vec3 H = normalize(L + V);
+        specGlow += uFireballColor * pow(max(0.0001, dot(N, H)), 38.0) * glassSpec * uFlashIntensity * atten * 1.6;
+      }
     }
 
     // Glowing cherry-red smoldering interior embers
@@ -174,7 +247,7 @@ const CITY_FRAG = /* glsl */ `
       emberGlow = vec3(1.0, 0.25, 0.03) * coalMask * uSmolderGlow * pulse * 1.30;
     }
 
-    vec3 col = albedo * lighting + emberGlow + vec3(1.0, 0.88, 0.68) * ablateGlow;
+    vec3 col = albedo * lighting + specGlow + emberGlow + vec3(1.0, 0.88, 0.68) * ablateGlow;
 
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     vec3 fogCol = mix(uFogHorizonWest, uFogHorizonEast, smoothstep(-0.35, 0.85, viewDir.x));
@@ -258,10 +331,15 @@ type DistrictKey =
   | 'downtown'
   | 'midtown'
   | 'industrial'
+  | 'stadium'
+  | 'airport'
   | 'suburbsE'
   | 'suburbsW'
   | 'suburbsN'
   | 'suburbsS';
+
+type SuburbDistrictKey = 'suburbsE' | 'suburbsW' | 'suburbsN' | 'suburbsS';
+type HouseArchetype = 0 | 1 | 2 | 3 | 4 | 5;
 
 type BreakMode = 'lift' | 'topple' | 'skid' | 'vanish' | 'wall_collapse' | 'bridge_drop';
 
@@ -285,7 +363,8 @@ interface SuburbHouse {
   x: number;
   z: number;
   yaw: number;
-  archetype: 0 | 1 | 2;
+  district: SuburbDistrictKey;
+  archetype: HouseArchetype;
   scaleX: number;
   scaleY: number;
   scaleZ: number;
@@ -332,7 +411,7 @@ interface CityDebrisChunk {
 }
 
 function buildHouseArchetypeGeos(
-  archetype: 0 | 1 | 2
+  archetype: HouseArchetype
 ): {
   walls: THREE.BufferGeometry;
   roof: THREE.BufferGeometry;
@@ -345,11 +424,11 @@ function buildHouseArchetypeGeos(
   const winVB = new VoxelBuilder(9400 + archetype * 31);
 
   if (archetype === 0) {
-    // Wide Single-Story Ranch w/ Attached Garage (normalized unit ~14x4.2x10)
+    // Wide Single-Story Ranch w/ Attached Garage
     wallVB.addCentered(-1.5, 0.0, 0.0, 9.6, 3.3, 8.0, 0xffffff, 0.04, true);
-    wallVB.addCentered(4.5, 0.0, 0.6, 4.4, 2.9, 6.2, 0xf2f0eb, 0.03, true); // attached garage
-    wallVB.addCentered(-2.8, 3.3, -1.6, 1.1, 2.2, 1.1, 0x8a483a, 0.04); // brick chimney
-    wallVB.addCentered(-1.5, 0.0, 4.35, 3.2, 0.35, 1.3, 0xa8a49c, 0.03, true); // front porch step
+    wallVB.addCentered(4.5, 0.0, 0.6, 4.4, 2.9, 6.2, 0xf2f0eb, 0.03, true);
+    wallVB.addCentered(-2.8, 3.3, -1.6, 1.1, 2.2, 1.1, 0x8a483a, 0.04);
+    wallVB.addCentered(-1.5, 0.0, 4.35, 3.2, 0.35, 1.3, 0xa8a49c, 0.03, true);
 
     roofVB.addCentered(-1.5, 3.3, 0.0, 10.6, 0.85, 8.9, 0xffffff, 0.04);
     roofVB.addCentered(-1.5, 4.15, 0.0, 9.4, 0.80, 5.8, 0xf5f5f5, 0.04);
@@ -365,11 +444,11 @@ function buildHouseArchetypeGeos(
     winVB.addCentered(-3.5, 1.25, -4.04, 1.6, 1.15, 0.14, 0xffffff, 0.0);
     winVB.addCentered(1.1, 1.25, -4.04, 1.6, 1.15, 0.14, 0xffffff, 0.0);
   } else if (archetype === 1) {
-    // 2-Story Suburban Colonial (symmetric box + porch + side wing)
+    // 2-Story Suburban Colonial w/ Portico
     wallVB.addCentered(0.0, 0.0, 0.0, 10.8, 6.4, 8.4, 0xffffff, 0.04, true);
-    wallVB.addCentered(0.0, 0.0, 4.7, 4.2, 0.38, 1.6, 0x9b9890, 0.03, true); // stoop
-    wallVB.addCentered(0.0, 2.8, 4.8, 4.2, 0.36, 1.5, 0xe8e5dc, 0.02); // portico roof
-    wallVB.addCentered(4.4, 5.2, 0.0, 1.15, 3.4, 1.15, 0x874538, 0.04); // brick chimney
+    wallVB.addCentered(0.0, 0.0, 4.7, 4.2, 0.38, 1.6, 0x9b9890, 0.03, true);
+    wallVB.addCentered(0.0, 2.8, 4.8, 4.2, 0.36, 1.5, 0xe8e5dc, 0.02);
+    wallVB.addCentered(4.4, 5.2, 0.0, 1.15, 3.4, 1.15, 0x874538, 0.04);
 
     roofVB.addCentered(0.0, 6.4, 0.0, 11.7, 0.95, 9.4, 0xffffff, 0.04);
     roofVB.addCentered(0.0, 7.35, 0.0, 10.8, 1.05, 6.2, 0xf2f2f2, 0.04);
@@ -386,12 +465,12 @@ function buildHouseArchetypeGeos(
       winVB.addCentered(3.1, fy, -4.24, 1.25, 1.35, 0.14, 0xffffff, 0.0);
     }
     winVB.addCentered(0.0, 4.15, 4.24, 1.15, 1.25, 0.14, 0xffffff, 0.0);
-  } else {
+  } else if (archetype === 2) {
     // Cape Cod w/ Dormers & Side Porch
     wallVB.addCentered(0.0, 0.0, 0.0, 10.2, 4.2, 8.0, 0xffffff, 0.04, true);
-    wallVB.addCentered(-2.4, 4.2, 2.2, 2.1, 1.5, 2.2, 0xf2eee4, 0.03); // dormer L
-    wallVB.addCentered(2.4, 4.2, 2.2, 2.1, 1.5, 2.2, 0xf2eee4, 0.03); // dormer R
-    wallVB.addCentered(-6.2, 0.0, 0.0, 2.4, 3.0, 5.4, 0xeae6dc, 0.03, true); // side sunroom
+    wallVB.addCentered(-2.4, 4.2, 2.2, 2.1, 1.5, 2.2, 0xf2eee4, 0.03);
+    wallVB.addCentered(2.4, 4.2, 2.2, 2.1, 1.5, 2.2, 0xf2eee4, 0.03);
+    wallVB.addCentered(-6.2, 0.0, 0.0, 2.4, 3.0, 5.4, 0xeae6dc, 0.03, true);
 
     roofVB.addCentered(0.0, 4.2, 0.0, 11.1, 1.15, 8.9, 0xffffff, 0.04);
     roofVB.addCentered(0.0, 5.35, 0.0, 10.4, 1.10, 5.6, 0xf4f4f4, 0.04);
@@ -405,6 +484,62 @@ function buildHouseArchetypeGeos(
     winVB.addCentered(2.8, 1.45, 4.04, 1.4, 1.25, 0.14, 0xffffff, 0.0);
     winVB.addCentered(-2.4, 4.65, 3.34, 1.0, 0.95, 0.14, 0xffffff, 0.0);
     winVB.addCentered(2.4, 4.65, 3.34, 1.0, 0.95, 0.14, 0xffffff, 0.0);
+  } else if (archetype === 3) {
+    // Mid-Century Split-Level w/ Carport & Picture Window
+    wallVB.addCentered(-2.0, 0.0, 0.0, 6.2, 3.4, 8.2, 0xffffff, 0.04, true);
+    wallVB.addCentered(3.1, 0.0, -0.3, 4.6, 5.4, 7.6, 0xf4f1ea, 0.04, true);
+    wallVB.addCentered(-5.6, 2.7, 0.0, 2.4, 0.35, 6.2, 0xe8e4db, 0.02);
+    wallVB.addCentered(-6.5, 0.0, 2.6, 0.25, 2.7, 0.25, 0x45494e, 0.02);
+    wallVB.addCentered(-6.5, 0.0, -2.6, 0.25, 2.7, 0.25, 0x45494e, 0.02);
+
+    roofVB.addCentered(-2.0, 3.4, 0.0, 7.0, 0.75, 9.0, 0xffffff, 0.04);
+    roofVB.addCentered(3.1, 5.4, -0.3, 5.4, 0.85, 8.4, 0xf2f2f2, 0.04);
+    roofVB.addCentered(3.1, 6.25, -0.3, 4.8, 0.65, 4.8, 0xe6e6e6, 0.04);
+
+    ruinVB.addCentered(0.4, 0.0, 0.0, 10.6, 0.72, 8.2, 0x26211d, 0.05, true);
+    ruinVB.addCentered(3.1, 0.72, -1.8, 3.0, 1.6, 0.9, 0x38302b, 0.05);
+
+    winVB.addCentered(-2.2, 1.35, 4.14, 2.9, 1.45, 0.14, 0xffffff, 0.0);
+    winVB.addCentered(3.1, 3.7, 3.54, 2.2, 1.25, 0.14, 0xffffff, 0.0);
+    winVB.addCentered(3.1, 1.4, -4.14, 2.0, 1.25, 0.14, 0xffffff, 0.0);
+  } else if (archetype === 4) {
+    // Craftsman Bungalow w/ Deep Front Veranda & Columns
+    wallVB.addCentered(0.0, 0.0, -0.6, 9.8, 3.8, 7.2, 0xffffff, 0.04, true);
+    wallVB.addCentered(0.0, 0.0, 4.0, 9.6, 0.55, 2.2, 0x8b8378, 0.04, true);
+    wallVB.addCentered(-4.0, 0.55, 4.7, 0.45, 2.55, 0.45, 0xf0ece2, 0.02);
+    wallVB.addCentered(-1.4, 0.55, 4.7, 0.45, 2.55, 0.45, 0xf0ece2, 0.02);
+    wallVB.addCentered(1.4, 0.55, 4.7, 0.45, 2.55, 0.45, 0xf0ece2, 0.02);
+    wallVB.addCentered(4.0, 0.55, 4.7, 0.45, 2.55, 0.45, 0xf0ece2, 0.02);
+    wallVB.addCentered(-3.9, 2.8, -2.8, 1.2, 3.4, 1.2, 0x7c5042, 0.04);
+
+    roofVB.addCentered(0.0, 3.8, 0.5, 10.9, 0.95, 10.2, 0xffffff, 0.04);
+    roofVB.addCentered(0.0, 4.75, 0.1, 9.8, 0.95, 6.6, 0xf4f4f4, 0.04);
+    roofVB.addCentered(0.0, 5.7, -0.2, 8.6, 0.65, 3.0, 0xebebeb, 0.04);
+
+    ruinVB.addCentered(0.0, 0.0, -0.2, 9.8, 0.72, 7.6, 0x26211e, 0.05, true);
+    ruinVB.addCentered(-3.2, 0.72, -2.2, 2.8, 1.5, 1.0, 0x3b312c, 0.05);
+
+    winVB.addCentered(-2.6, 1.65, 3.04, 1.6, 1.25, 0.14, 0xffffff, 0.0);
+    winVB.addCentered(2.6, 1.65, 3.04, 1.6, 1.25, 0.14, 0xffffff, 0.0);
+    winVB.addCentered(0.0, 1.65, -4.24, 2.2, 1.25, 0.14, 0xffffff, 0.0);
+  } else {
+    // Tudor / Twin Brick Townhome w/ Gable Wing & Bay Window
+    wallVB.addCentered(-2.3, 0.0, 0.0, 5.2, 5.8, 8.4, 0xffffff, 0.04, true);
+    wallVB.addCentered(2.4, 0.0, 0.3, 4.6, 6.4, 8.8, 0xeae2d2, 0.04, true);
+    wallVB.addCentered(2.4, 0.0, 4.9, 2.4, 3.0, 0.9, 0xdcd4c4, 0.03, true);
+    wallVB.addCentered(-3.9, 4.6, -1.6, 1.1, 3.2, 1.1, 0x7a4236, 0.04);
+
+    roofVB.addCentered(-2.3, 5.8, 0.0, 6.0, 1.15, 9.2, 0xffffff, 0.04);
+    roofVB.addCentered(2.4, 6.4, 0.3, 5.4, 1.35, 9.6, 0xf2f2f2, 0.04);
+    roofVB.addCentered(2.4, 7.75, 0.3, 3.2, 1.15, 8.8, 0xe8e8e8, 0.04);
+
+    ruinVB.addCentered(0.0, 0.0, 0.0, 10.2, 0.9, 8.6, 0x26211e, 0.05, true);
+    ruinVB.addCentered(2.4, 0.9, 1.8, 3.2, 1.8, 1.0, 0x3a322d, 0.05);
+
+    winVB.addCentered(-2.3, 1.55, 4.24, 1.3, 1.3, 0.14, 0xffffff, 0.0);
+    winVB.addCentered(-2.3, 4.15, 4.24, 1.3, 1.3, 0.14, 0xffffff, 0.0);
+    winVB.addCentered(2.4, 1.65, 5.38, 1.6, 1.35, 0.14, 0xffffff, 0.0);
+    winVB.addCentered(2.4, 4.55, 4.74, 1.4, 1.3, 0.14, 0xffffff, 0.0);
   }
 
   return {
@@ -454,6 +589,8 @@ export function createCitySystem(
     'downtown',
     'midtown',
     'industrial',
+    'stadium',
+    'airport',
     'suburbsE',
     'suburbsW',
     'suburbsN',
@@ -681,15 +818,18 @@ export function createCitySystem(
   }
 
   // ============================================================================
-  // 3. DOWNTOWN FINANCIAL CORE & SKYSCRAPER DISTRICT (165 m .. 960 m)
+  // 3. DOWNTOWN FINANCIAL CORE & SKYSCRAPER DISTRICT (165 m .. 1,220 m)
   // ============================================================================
   const downtownStaticVB = new VoxelBuilder(seed++);
   const downtownSteelVB = new VoxelBuilder(seed++);
 
   const PAL_DECO_STONE = [0xc7beab, 0xbab09d, 0xd4cbb8, 0xa89f8f];
-  const PAL_MODERN_STEEL = [0x4c5664, 0x576372, 0x3f4956, 0x616c7a];
+  const PAL_MODERN_GLASS = [0x4c708e, 0x577e9d, 0x45637d, 0x6187a6];
   const PAL_BRICK_TOWER = [0x8c5646, 0x9b624f, 0x7c4c3f, 0x6e473c];
+  const PAL_BRUTALIST = [0x7c7b77, 0x8d8b85, 0x6e6d68];
   const PAL_MIDTOWN_BRICK = [0x8f5b4a, 0x9c6d56, 0x7a5143, 0xa98468, 0x6f5951];
+
+  type TowerArchetype = 'deco' | 'modern' | 'brick' | 'twin' | 'cruciform' | 'brutalist';
 
   const addTower = (
     tx: number,
@@ -697,26 +837,48 @@ export function createCitySystem(
     w: number,
     d: number,
     h: number,
-    style: 'deco' | 'modern' | 'brick',
+    style: TowerArchetype,
     heroFrame: boolean,
     exactFlatCap = false
   ) => {
     const pal =
       style === 'deco'
         ? PAL_DECO_STONE
-        : style === 'modern'
-          ? PAL_MODERN_STEEL
-          : PAL_BRICK_TOWER;
+        : style === 'modern' || style === 'twin'
+          ? PAL_MODERN_GLASS
+          : style === 'brutalist'
+            ? PAL_BRUTALIST
+            : PAL_BRICK_TOWER;
     const baseCol = pal[Math.floor(rand() * pal.length)];
-    const podH = clamp(h * 0.24, 9, 24);
+    const podH = clamp(h * 0.22, 9, 24);
     const midH = h * 0.56;
     const crownH = Math.max(8, h - podH - midH);
 
-    // Podium base always stays anchored (static urban core)
-    downtownStaticVB.addCentered(tx, 0, tz, w, podH, d, baseCol, 0.04, true);
+    // Podium base always stays anchored
+    downtownStaticVB.addCentered(tx, 0, tz, w, podH, d, style === 'modern' ? 0x686e75 : baseCol, 0.04, true);
 
-    if (heroFrame) {
-      // Exposed inner structural steel I-beam cage revealed when outer cladding strips off!
+    if (style === 'twin') {
+      // Twin Curtain-Wall Towers joined by elevated skybridge
+      const gap = w * 0.16;
+      const twW = w * 0.38;
+      const twD = d * 0.82;
+      const skyY = podH + midH * 0.65;
+      downtownStaticVB.addCentered(tx - twW * 0.5 - gap * 0.5, podH, tz, twW, midH + crownH, twD, baseCol, 0.04);
+      downtownStaticVB.addCentered(tx + twW * 0.5 + gap * 0.5, podH, tz, twW, midH + crownH * 0.88, twD, baseCol, 0.04);
+      downtownStaticVB.addCentered(tx, skyY, tz, gap + 4, 4.4, twD * 0.45, 0x9aa4ae, 0.02);
+    } else if (style === 'cruciform') {
+      // Cruciform setback tower with interlocking perpendicular wings
+      downtownStaticVB.addCentered(tx, podH, tz, w * 0.92, midH, d * 0.46, baseCol, 0.04);
+      downtownStaticVB.addCentered(tx, podH, tz, w * 0.46, midH, d * 0.92, baseCol, 0.04);
+      downtownStaticVB.addCentered(tx, podH + midH, tz, w * 0.58, crownH, d * 0.58, baseCol, 0.04);
+    } else if (style === 'brutalist') {
+      // Terraced brutalist concrete slabs with overhang cantilevers
+      const tier1 = midH * 0.5;
+      downtownStaticVB.addCentered(tx, podH, tz, w * 0.78, tier1, d * 0.78, baseCol, 0.04);
+      downtownStaticVB.addCentered(tx, podH + tier1, tz, w * 0.94, midH * 0.5 + crownH * 0.7, d * 0.94, baseCol, 0.04);
+      downtownStaticVB.addCentered(tx, podH + midH + crownH * 0.7, tz, w * 0.66, crownH * 0.3, d * 0.66, 0x5c5b58, 0.04);
+    } else if (heroFrame) {
+      // Exposed inner structural steel I-beam cage revealed when outer cladding strips off
       const frameCol = 0x5a463d;
       const fw = w * 0.78;
       const fd = d * 0.78;
@@ -734,7 +896,6 @@ export function createCitySystem(
         downtownSteelVB.addCentered(tx + fw * 0.5, fy, tz, 1.1, 0.8, fd, frameCol, 0.02);
       }
 
-      // Breakable outer cladding shell that sheds above 9.5 psi
       const cladVB = new VoxelBuilder(seed++);
       const mw = w * 0.86;
       const md = d * 0.86;
@@ -747,27 +908,23 @@ export function createCitySystem(
       const mw = w * 0.86;
       const md = d * 0.86;
       downtownStaticVB.addCentered(tx, podH, tz, mw, midH, md, baseCol, 0.04);
-      downtownStaticVB.addCentered(
-        tx,
-        podH + midH,
-        tz,
-        mw * 0.80,
-        crownH,
-        md * 0.80,
-        baseCol,
-        0.04
-      );
+      downtownStaticVB.addCentered(tx, podH + midH, tz, mw * 0.80, crownH, md * 0.80, baseCol, 0.04);
     }
 
-    // Breakable rooftop spire / penthouse / water tank
-    if (!exactFlatCap) {
+    if (exactFlatCap) {
+      // Commerce Skydeck architectural parapet rim
+      downtownStaticVB.addCentered(tx, h, tz - d * 0.39, w * 0.82, 1.3, 1.2, 0xd4cbb8, 0.02);
+      downtownStaticVB.addCentered(tx, h, tz + d * 0.39, w * 0.82, 1.3, 1.2, 0xd4cbb8, 0.02);
+      downtownStaticVB.addCentered(tx - w * 0.39, h, tz, 1.2, 1.3, d * 0.80, 0xd4cbb8, 0.02);
+      downtownStaticVB.addCentered(tx + w * 0.39, h, tz, 1.2, 1.3, d * 0.80, 0xd4cbb8, 0.02);
+    } else {
       const capVB = new VoxelBuilder(seed++);
-      if (style === 'deco' && h > 68) {
+      if ((style === 'deco' || style === 'cruciform') && h > 68) {
         capVB.addCentered(0, 0, 0, w * 0.42, 7.5, d * 0.42, 0xcfc7b4, 0.03);
         capVB.addCentered(0, 7.5, 0, 1.8, 16 + rand() * 14, 1.8, 0xb2b8bf, 0.02);
       } else {
-        capVB.addCentered(-w * 0.16, 0, 0, 4.6, 4.2, 4.6, 0x676b72, 0.03); // HVAC penthouse
-        capVB.addCentered(w * 0.16, 0, 0, 3.2, 5.2, 3.2, 0x70543d, 0.04); // timber roof tank
+        capVB.addCentered(-w * 0.16, 0, 0, 4.6, 4.2, 4.6, 0x676b72, 0.03);
+        capVB.addCentered(w * 0.16, 0, 0, 3.2, 5.2, 3.2, 0x70543d, 0.04);
       }
       const capMesh = addVoxelGroupMesh(capVB, districtMats.downtown);
       capMesh.position.set(tx, h, tz);
@@ -781,7 +938,7 @@ export function createCitySystem(
     for (let wy = 5.0; wy < podH + midH - 2.0; wy += stepY) {
       const ww = wy < podH ? w : cw;
       const dd = wy < podH ? d : cd;
-      const styleWin: 0 | 1 = style === 'modern' ? 1 : 0;
+      const styleWin: 0 | 1 = style === 'modern' || style === 'twin' ? 1 : 0;
       const colsX = Math.max(2, Math.floor((ww - 4) / 6.5));
       for (let i = 0; i < colsX; i++) {
         if (rand() < 0.28) continue;
@@ -799,37 +956,50 @@ export function createCitySystem(
     }
   };
 
-  for (let gx = -7; gx <= 6; gx++) {
-    for (let gz = -7; gz <= 6; gz++) {
+  for (let gx = -10; gx <= 9; gx++) {
+    for (let gz = -10; gz <= 9; gz++) {
       if (isCityParkCell(gx, gz)) continue;
-      // City Hall block (-3, -3) & Rail Terminal (0, -4) already placed
-      if (gx === -3 && gz === -3) continue;
-      if (gx === 0 && gz === -4) continue;
+      if (gx === -3 && gz === -3) continue; // City Hall
+      if (gx === 0 && gz === -4) continue; // Grand Rail Terminal
+      if (gx === -7 && gz === -8) continue; // Hospital
+      if (gx === -9 && gz === -10) continue; // University
 
       const cx = gx * 120 + 60;
       const cz = gz * 120 + 60;
+      if (Math.abs(cx - METRO_RIVER_X) < 95) continue;
       const rBlock = Math.hypot(cx, cz);
-      if (rBlock < 168 || rBlock > 940) continue;
+      if (rBlock < 168 || rBlock > 1220) continue;
 
-      // Special Commerce Tower at (420, -300) for CAM-03 Rooftop Overlook [418, 88.0, -310]
+      // Commerce Skydeck Tower at (420, -300) matching CAM-04 [420, 148.0, -300]
       if (gx === 3 && gz === -3) {
-        addTower(420, -300, 46, 44, 87.5, 'deco', false, true);
+        addTower(420, -300, 48, 46, 146.0, 'deco', false, true);
         continue;
       }
 
-      const numInBlock = rBlock < 540 ? 2 : 3;
+      const numInBlock = rBlock < 620 ? 2 : 3;
       for (let b = 0; b < numInBlock; b++) {
         const ox = numInBlock === 2 ? (b === 0 ? -21 : 21) : b === 0 ? -22 : b === 1 ? 21 : 0;
         const oz = numInBlock === 2 ? (rand() - 0.5) * 26 : b === 2 ? 22 : -18;
         const tx = cx + ox;
         const tz = cz + oz;
-        const tallBias = 1.0 - smoothstep(220, 940, rBlock);
-        const h = lerp(24, 138, Math.pow(rand(), 1.15) * (0.42 + 0.58 * tallBias));
+        const tallBias = 1.0 - smoothstep(220, 1220, rBlock);
+        const h = lerp(24, 152, Math.pow(rand(), 1.12) * (0.38 + 0.62 * tallBias));
         const w = 24 + rand() * 14;
         const d = 22 + rand() * 14;
-        const styleRoll = rand();
-        const style = styleRoll < 0.44 ? 'deco' : styleRoll < 0.78 ? 'modern' : 'brick';
-        const heroFrame = rBlock < 560 && h > 58 && b === 0;
+        const sr = rand();
+        const style: TowerArchetype =
+          sr < 0.25
+            ? 'deco'
+            : sr < 0.48
+              ? 'modern'
+              : sr < 0.66
+                ? 'brick'
+                : sr < 0.80
+                  ? 'twin'
+                  : sr < 0.91
+                    ? 'cruciform'
+                    : 'brutalist';
+        const heroFrame = rBlock < 580 && h > 58 && b === 0 && (style === 'deco' || style === 'modern' || style === 'brick');
         addTower(tx, tz, w, d, h, style, heroFrame, false);
       }
     }
@@ -838,21 +1008,18 @@ export function createCitySystem(
   addVoxelGroupMesh(downtownSteelVB, districtMats.downtown);
 
   // ============================================================================
-  // 4. EMERALD CENTRAL PARK PROPS (x in [240..600], z in [240..600])
+  // 4. EMERALD CENTRAL PARK & METRO CIVIC/SPORT/AIRPORT LANDMARKS
   // ============================================================================
   {
     const parkVB = new VoxelBuilder(seed++);
-    // Pond stone coping & central fountain at (420, 420)
     parkVB.addCentered(420, 0.0, 420, 46, 0.75, 40, 0x8e897f, 0.03, true);
     parkVB.addCentered(420, 0.4, 420, 40, 0.45, 34, 0x2a566b, 0.02);
-    // Park benches along central paths
     for (let k = -80; k <= 80; k += 40) {
       parkVB.addCentered(360 + k, 0, 470, 3.6, 1.0, 1.2, 0x6e4b30, 0.04, true);
       parkVB.addCentered(480 - k, 0, 365, 3.6, 1.0, 1.2, 0x6e4b30, 0.04, true);
     }
     addVoxelGroupMesh(parkVB, districtMats.midtown);
 
-    // Octagonal park bandstand gazebo (rotatable/liftable on blast)
     const gazVB = new VoxelBuilder(seed++);
     gazVB.addCentered(0, 0, 0, 14, 1.2, 14, 0xaba292, 0.03, true);
     for (const px of [-5.5, 5.5]) {
@@ -865,20 +1032,127 @@ export function createCitySystem(
     const gaz = addVoxelGroupMesh(gazVB, districtMats.midtown);
     gaz.position.set(330, 0, 360);
     registerBreak(gaz, 'lift', 3.4, 34, 16, 2.2);
+
+    // Metro Municipal Stadium at (-840, 1080)
+    const sx = -840;
+    const sz = 1080;
+    const stBaseVB = new VoxelBuilder(seed++);
+    for (let tier = 0; tier < 4; tier++) {
+      const tw = 22 - tier * 3.5;
+      const th = 5.5;
+      const ty = tier * 5.5;
+      const seatCol = tier % 2 === 0 ? 0x6b727a : 0x848c96;
+      const offX = 56 + tier * 4.5;
+      const offZ = 78 + tier * 4.5;
+      stBaseVB.addCentered(sx - offX, ty, sz, tw, th, 150 + tier * 10, seatCol, 0.04, true);
+      stBaseVB.addCentered(sx + offX, ty, sz, tw, th, 150 + tier * 10, seatCol, 0.04, true);
+      stBaseVB.addCentered(sx, ty, sz - offZ, 114 + tier * 10, th, tw, seatCol, 0.04, true);
+      stBaseVB.addCentered(sx, ty, sz + offZ, 114 + tier * 10, th, tw, seatCol, 0.04, true);
+    }
+    // Press box & broadcast gantry supporting CAM-05 at (-748, 36.0, 985)
+    stBaseVB.addCentered(sx + 84, 22, sz - 84, 18, 12.0, 42, 0xc7c2b6, 0.03, true);
+    stBaseVB.addCentered(sx + 84, 34, sz - 84, 20, 1.8, 44, 0x4b525c, 0.03);
+    pushGlowingWindow(sx + 74.8, 28, sz - 84, 0.25, 4.5, 32, 0, 3.0, 1);
+    addVoxelGroupMesh(stBaseVB, districtMats.stadium);
+
+    // 4 Breakable Stadium Floodlight Towers + Press Box Canopy
+    for (const [fx, fz] of [
+      [sx - 80, sz - 96],
+      [sx + 80, sz - 96],
+      [sx - 80, sz + 96],
+      [sx + 80, sz + 96],
+    ]) {
+      const flVB = new VoxelBuilder(seed++);
+      flVB.addCentered(0, 0, 0, 3.2, 42, 3.2, 0x7b838c, 0.03, true);
+      flVB.addCentered(0, 42, 0, 12, 5.2, 3.0, 0xe8edf2, 0.02);
+      const fl = addVoxelGroupMesh(flVB, districtMats.stadium);
+      fl.position.set(fx, 0, fz);
+      registerBreak(fl, 'topple', 3.4, 32, 10, 1.8);
+      pushGlowingWindow(fx, 42, fz, 9.5, 4.2, 3.3, 0, 3.5, 2);
+    }
+
+    // Metro General Hospital at (-780, -900)
+    const hx = -780;
+    const hz = -900;
+    const hospVB = new VoxelBuilder(seed++);
+    hospVB.addCentered(hx, 0, hz, 64, 10, 46, 0xd8d2c6, 0.03, true);
+    hospVB.addCentered(hx - 20, 10, hz, 20, 26, 42, 0xe5dfd4, 0.04);
+    hospVB.addCentered(hx + 20, 10, hz, 20, 26, 42, 0xe5dfd4, 0.04);
+    hospVB.addCentered(hx, 10, hz, 24, 18, 18, 0xdad4c8, 0.04);
+    hospVB.addCentered(hx - 20, 36, hz, 18, 1.0, 18, 0x5c6166, 0.03); // Helipad
+    hospVB.addCentered(hx - 20, 36.8, hz, 9, 0.35, 3, 0xc73e34, 0.01);
+    hospVB.addCentered(hx - 20, 36.8, hz, 3, 0.35, 9, 0xc73e34, 0.01);
+    addVoxelGroupMesh(hospVB, districtMats.midtown);
+    for (let wy = 5; wy < 34; wy += 5) {
+      pushGlowingWindow(hx - 20, wy, hz + 21.2, 12, 2.2, 0.2, 0, 2.6, 1);
+      pushGlowingWindow(hx + 20, wy, hz + 21.2, 12, 2.2, 0.2, 0, 2.6, 1);
+    }
+
+    // State University Quad at (-1020, -1140)
+    const ux = -1020;
+    const uz = -1140;
+    const univVB = new VoxelBuilder(seed++);
+    univVB.addCentered(ux, 0, uz - 36, 62, 16, 22, 0x9b5544, 0.04, true); // Main Brick Hall
+    univVB.addCentered(ux, 16, uz - 36, 65, 3.5, 24, 0x45534e, 0.04);
+    univVB.addCentered(ux - 38, 0, uz + 14, 20, 13, 46, 0x8e4c3d, 0.04, true);
+    univVB.addCentered(ux + 38, 0, uz + 14, 20, 13, 46, 0x8e4c3d, 0.04, true);
+    univVB.addCentered(ux, 0, uz + 14, 12, 28, 12, 0xc9bfa9, 0.03, true); // Bell tower shaft
+    addVoxelGroupMesh(univVB, districtMats.midtown);
+    const bellTopVB = new VoxelBuilder(seed++);
+    bellTopVB.addCentered(0, 0, 0, 9.5, 8, 9.5, 0xded6c4, 0.03);
+    bellTopVB.addCentered(0, 8, 0, 5.5, 11, 5.5, 0x466b5f, 0.03);
+    const bellTop = addVoxelGroupMesh(bellTopVB, districtMats.midtown);
+    bellTop.position.set(ux, 28, uz + 14);
+    registerBreak(bellTop, 'topple', 3.8, 28, 10, 1.9);
+
+    // Metro Regional Airport at (3180, -2400)
+    const ax = 3090;
+    const az = -2400;
+    const airVB = new VoxelBuilder(seed++);
+    // Swept Terminal Concourse
+    airVB.addCentered(ax, 0, az, 48, 14, 156, 0xbec4cc, 0.03, true);
+    airVB.addCentered(ax + 34, 0, az - 44, 34, 8, 16, 0x748596, 0.03); // Jetway concourse A
+    airVB.addCentered(ax + 34, 0, az + 44, 34, 8, 16, 0x748596, 0.03); // Jetway concourse B
+    airVB.addCentered(ax, 14, az, 52, 2.5, 160, 0x4f5b66, 0.03);
+    // 3 Steel Maintenance Hangars
+    for (const hzOff of [-220, -160, 210]) {
+      airVB.addCentered(3020, 0, az + hzOff, 64, 16, 48, 0x757b82, 0.04, true);
+      airVB.addCentered(3020, 16, az + hzOff, 60, 5, 44, 0x4f555c, 0.04);
+    }
+    // ATC Control Tower Shaft at (3050, -2420) matching CAM-08 [3050, 50.0, -2420]
+    airVB.addCentered(3050, 0, -2420, 12, 48, 12, 0xd4cfc4, 0.03, true);
+    // 2 Parked Regional Jetliners on Tarmac
+    for (const jz of [-2460, -2340]) {
+      airVB.addCentered(3185, 2.5, jz, 36, 4.2, 4.6, 0xe8ecf0, 0.02);
+      airVB.addCentered(3182, 2.2, jz, 10, 1.0, 32, 0xd8dde2, 0.02);
+      airVB.addCentered(3200, 6.7, jz, 6, 7.5, 1.2, 0x3b5878, 0.02);
+    }
+    addVoxelGroupMesh(airVB, districtMats.airport);
+    pushGlowingWindow(ax + 24.2, 8.5, az, 0.25, 6.5, 140, 0, 2.4, 1);
+
+    // Breakable ATC Tower Glass Cab + Airport Radar Dome
+    const cabVB = new VoxelBuilder(seed++);
+    cabVB.addCentered(0, 0, 0, 17, 6.5, 17, 0x5c8b7e, 0.03);
+    cabVB.addCentered(0, 6.5, 0, 19, 2.2, 19, 0x454a52, 0.03);
+    cabVB.addCentered(0, 8.7, 0, 2.2, 7.5, 2.2, 0xcfd4da, 0.02);
+    const cab = addVoxelGroupMesh(cabVB, districtMats.airport);
+    cab.position.set(3050, 48, -2420);
+    registerBreak(cab, 'topple', 3.4, 34, 12, 2.0);
+    pushGlowingWindow(3050, 51, -2420, 17.4, 3.8, 17.4, 0, 2.5, 1);
   }
 
   // ============================================================================
-  // 5. METRO RIVER SEAWALLS & 7 MULTI-LANE BRIDGES (x = -1560)
+  // 5. METRO RIVER SEAWALLS & 11 MULTI-LANE BRIDGES + US-85 OVERPASSES
   // ============================================================================
   {
     const wallVB = new VoxelBuilder(seed++);
-    for (let zSeg = -4800; zSeg < 4800; zSeg += 240) {
+    for (let zSeg = -7680; zSeg < 7680; zSeg += 240) {
       wallVB.addPrism(METRO_RIVER_X - 43, -3.5, zSeg, 7.5, 4.8, 240, 0x777a80, 0.03);
       wallVB.addPrism(METRO_RIVER_X + 35.5, -3.5, zSeg, 7.5, 4.8, 240, 0x777a80, 0.03);
     }
     addVoxelGroupMesh(wallVB, districtMats.midtown);
 
-    const bridgeZs = [0, -480, 480, -960, 960, -1920, 1920];
+    const bridgeZs = [0, -480, 480, -960, 960, -1920, 1920, -2880, 2880, -3840, 3840];
     for (const bz of bridgeZs) {
       const isMainArch = bz === 0;
       const deckW = isMainArch ? 28 : 19;
@@ -889,13 +1163,11 @@ export function createCitySystem(
       pierVB.addCentered(METRO_RIVER_X + 18, -4.4, bz, 4.5, 5.8, deckW + 2, 0x64676c, 0.03);
       addVoxelGroupMesh(pierVB, districtMats.midtown);
 
-      // Breakable bridge deck & steel arches
       const spanVB = new VoxelBuilder(seed++);
-      spanVB.addCentered(0, 0, 0, 86, 2.2, deckW, 0x353940, 0.03); // asphalt deck
+      spanVB.addCentered(0, 0, 0, 86, 2.2, deckW, 0x353940, 0.03);
       spanVB.addCentered(0, 2.2, -deckW * 0.48, 86, 1.4, 1.2, 0x9aa0a8, 0.03);
       spanVB.addCentered(0, 2.2, deckW * 0.48, 86, 1.4, 1.2, 0x9aa0a8, 0.03);
       if (isMainArch) {
-        // Grand Steel Tied Arch Bridge at z = 0
         for (const az of [-deckW * 0.44, deckW * 0.44]) {
           spanVB.addVoxelLine(-40, 2.2, az, -20, 18.0, az, 1.6, 0x45586b);
           spanVB.addVoxelLine(-20, 18.0, az, 0, 23.0, az, 1.6, 0x45586b);
@@ -906,7 +1178,6 @@ export function createCitySystem(
             spanVB.addCentered(sx, 2.2, az, 0.7, archY - 2.2, 0.7, 0x768494, 0.02);
           }
         }
-        // Overhead cross bracing
         for (let sx = -18; sx <= 18; sx += 18) {
           spanVB.addCentered(sx, 19.5, 0, 1.4, 1.2, deckW * 0.88, 0x45586b, 0.02);
         }
@@ -915,62 +1186,100 @@ export function createCitySystem(
       spanMesh.position.set(METRO_RIVER_X, 1.4, bz);
       registerBreak(spanMesh, 'bridge_drop', isMainArch ? 8.2 : 6.4, 18, 5, 0.25);
 
-      // Bridge lamps
       for (let lx = -30; lx <= 30; lx += 30) {
         pushGlowingWindow(METRO_RIVER_X + lx, 5.2, bz - deckW * 0.42, 0.7, 0.7, 0.7, 0, 4.5, 2);
         pushGlowingWindow(METRO_RIVER_X + lx, 5.2, bz + deckW * 0.42, 0.7, 0.7, 0.7, 0, 4.5, 2);
       }
     }
+
+    // Concrete US-85 Highway Overpasses linking East/West suburbs at x = -4000
+    for (const oz of [0, -480, 480, -1200, 1200, -2400, 2400]) {
+      const ovPierVB = new VoxelBuilder(seed++);
+      ovPierVB.addCentered(HIGHWAY_X - 42, 0, oz, 12, 6.2, 24, 0x82868d, 0.03, true);
+      ovPierVB.addCentered(HIGHWAY_X + 42, 0, oz, 12, 6.2, 24, 0x82868d, 0.03, true);
+      ovPierVB.addCentered(HIGHWAY_X - 18, 0, oz, 3.5, 6.2, 22, 0x6f737a, 0.03);
+      ovPierVB.addCentered(HIGHWAY_X + 18, 0, oz, 3.5, 6.2, 22, 0x6f737a, 0.03);
+      addVoxelGroupMesh(ovPierVB, districtMats.suburbsW);
+
+      const ovDeckVB = new VoxelBuilder(seed++);
+      ovDeckVB.addCentered(0, 0, 0, 82, 1.8, 22, 0x3b3f47, 0.03);
+      ovDeckVB.addCentered(0, 1.8, -10.4, 82, 1.3, 1.0, 0x9aa0a8, 0.03);
+      ovDeckVB.addCentered(0, 1.8, 10.4, 82, 1.3, 1.0, 0x9aa0a8, 0.03);
+      const ovDeck = addVoxelGroupMesh(ovDeckVB, districtMats.suburbsW);
+      ovDeck.position.set(HIGHWAY_X, 6.2, oz);
+      registerBreak(ovDeck, 'bridge_drop', 4.6, 16, 4, 0.2);
+    }
   }
 
   // ============================================================================
-  // 6. MIDTOWN COMMERCIAL & INDUSTRIAL RING (940 m .. 2,020 m)
+  // 6. MIDTOWN COMMERCIAL & EXPANDED INDUSTRIAL/REFINERY RING (940 m .. 2,400 m)
   // ============================================================================
   const midtownVB = new VoxelBuilder(seed++);
   const industrialVB = new VoxelBuilder(seed++);
 
-  for (let gx = -17; gx <= 16; gx++) {
-    for (let gz = -17; gz <= 16; gz++) {
+  for (let gx = -20; gx <= 19; gx++) {
+    for (let gz = -20; gz <= 19; gz++) {
       if (isCityParkCell(gx, gz)) continue;
+      if (gx === -7 && gz === -8) continue; // Hospital
+      if (gx === -9 && gz === -10) continue; // University
+      if (gx >= -8 && gx <= -7 && gz >= 8 && gz <= 9) continue; // Stadium
       const cx = gx * 120 + 60;
       const cz = gz * 120 + 60;
       if (Math.abs(cx - METRO_RIVER_X) < 95) continue;
       const rBlock = Math.hypot(cx, cz);
-      if (rBlock < 940 || rBlock > 2020) continue;
+      if (rBlock < 1180 || rBlock > 2400) continue;
 
       const isIndSector = cx > 850 && cz > 750;
       if (isIndSector) {
-        // East Rail & Industrial Power District
+        // East Rail & Industrial Refinery District
         for (let w = 0; w < 2; w++) {
           const wx = cx + (w === 0 ? -21 : 21);
           const wz = cz + (rand() - 0.5) * 26;
-          const wh = 10 + rand() * 8;
+          const wh = 10 + rand() * 9;
           industrialVB.addCentered(wx, 0, wz, 30 + rand() * 10, wh, 26 + rand() * 10, 0x625a55, 0.04, true);
           industrialVB.addCentered(wx, wh, wz, 28, 2.2, 24, 0x45494e, 0.03);
         }
-        // Cylindrical petroleum tanks & brick smokestacks in central industrial blocks
-        if ((gx + gz) % 3 === 0) {
+        // Cylindrical petroleum tanks & Hortonsphere gas storage spheres
+        if ((gx + gz) % 2 === 0) {
           const tankVB = new VoxelBuilder(seed++);
-          tankVB.addCentered(0, 0, 0, 14, 11, 14, 0xbabec4, 0.03, true);
-          tankVB.addCentered(0, 11, 0, 12, 1.5, 12, 0xd0d4da, 0.02);
+          if ((gx * 3 + gz) % 3 === 0) {
+            // White Hortonsphere tank on 4 steel stilts
+            for (const lx of [-5, 5]) {
+              for (const lz of [-5, 5]) {
+                tankVB.addCentered(lx, 0, lz, 1.2, 9, 1.2, 0x7a8088, 0.02);
+              }
+            }
+            tankVB.addCentered(0, 6, 0, 14, 12, 14, 0xd8dce0, 0.03);
+          } else {
+            tankVB.addCentered(0, 0, 0, 14, 11, 14, 0xbabec4, 0.03, true);
+            tankVB.addCentered(0, 11, 0, 12, 1.5, 12, 0xd0d4da, 0.02);
+          }
           const tankMesh = addVoxelGroupMesh(tankVB, districtMats.industrial);
           tankMesh.position.set(cx + 18, 0, cz - 18);
           registerBreak(tankMesh, 'topple', 5.4, 24, 8, 1.4);
         }
         if (gx === 11 && gz === 11) {
-          // Power Plant w/ 3 Tall Smokestacks at Industrial Landmark (1320, 1320)
-          industrialVB.addCentered(cx, 0, cz, 56, 22, 46, 0x5c473f, 0.04, true);
+          // Power Plant & Cooling Towers near CAM-07 [1480, 26.0, 1420]
+          industrialVB.addCentered(cx, 0, cz, 58, 24, 48, 0x5c473f, 0.04, true);
           for (const sx of [-18, 0, 18]) {
             const stVB = new VoxelBuilder(seed++);
             stVB.addCentered(0, 0, 0, 5.4, 46, 5.4, 0x6e473c, 0.04);
             stVB.addCentered(0, 42, 0, 6.2, 4, 6.2, 0xc9bdb2, 0.03);
             const stMesh = addVoxelGroupMesh(stVB, districtMats.industrial);
-            stMesh.position.set(cx + sx, 22, cz - 12);
+            stMesh.position.set(cx + sx, 24, cz - 12);
             registerBreak(stMesh, 'topple', 4.4, 30, 6, 1.55);
           }
         }
+        if (gx === 13 && gz === 12) {
+          // Twin Hyperboloid Power Cooling Towers
+          for (const ox of [-24, 24]) {
+            industrialVB.addCentered(cx + ox, 0, cz, 34, 16, 34, 0x8e9196, 0.03, true);
+            industrialVB.addCentered(cx + ox, 16, cz, 26, 18, 26, 0x9aa0a6, 0.03);
+            industrialVB.addCentered(cx + ox, 34, cz, 28, 8, 28, 0x8e9196, 0.03);
+          }
+        }
       } else {
-        // Midtown 4-8 story brick apartments, offices, shops, hospital & schools
+        // Midtown 4-8 story brick apartments, offices & storefronts
         const blockBuildings = 3 + Math.floor(rand() * 2);
         const offsets = [
           [-22, -22],
@@ -984,10 +1293,9 @@ export function createCitySystem(
           const bz = cz + oz + (rand() - 0.5) * 4;
           const bw = 24 + rand() * 12;
           const bd = 22 + rand() * 11;
-          const bh = 13 + rand() * 19 * (1.0 - smoothstep(940, 2000, rBlock) * 0.45);
+          const bh = 13 + rand() * 21 * (1.0 - smoothstep(1180, 2400, rBlock) * 0.42);
           const col = PAL_MIDTOWN_BRICK[Math.floor(rand() * PAL_MIDTOWN_BRICK.length)];
           midtownVB.addCentered(bx, 0, bz, bw, bh, bd, col, 0.045, true);
-          // Roof parapet & breakable roof deck
           if ((gx + gz + i) % 3 === 0) {
             const rfVB = new VoxelBuilder(seed++);
             rfVB.addCentered(0, 0, 0, bw + 0.8, 1.6, bd + 0.8, 0x3b3e42, 0.03);
@@ -998,7 +1306,6 @@ export function createCitySystem(
           } else {
             midtownVB.addCentered(bx, bh, bz, bw + 0.6, 1.2, bd + 0.6, 0x393c40, 0.03);
           }
-          // Glowing apartment & shopfront windows
           for (let wy = 4.2; wy < bh - 2.5; wy += 4.8) {
             if (rand() < 0.42) continue;
             pushGlowingWindow(bx - 5.5, wy, bz + bd * 0.5 + 0.14, 2.2, 2.0, 0.16, 0, 2.4, 0);
@@ -1013,7 +1320,7 @@ export function createCitySystem(
   addVoxelGroupMesh(industrialVB, districtMats.industrial);
 
   // ============================================================================
-  // 7. SPRAWLING CITY SUBURBS (2,000 m .. 4,620 m across E / W / N / S quadrants)
+  // 7. SPRAWLING CITY SUBURBS (2,400 m .. 7,480 m across E / W / N / S quadrants)
   // ============================================================================
   const suburbHouses: SuburbHouse[] = [];
   const suburbLandmarkVB = new VoxelBuilder(seed++);
@@ -1028,11 +1335,13 @@ export function createCitySystem(
   ];
   const PAL_ROOF_SHINGLE = [0x3d4045, 0x574437, 0x2f363d, 0x6b4b3d];
 
-  // Place Neighborhood Suburban Landmarks (Elementary School, Church, Strip Plaza, Water Towers)
+  // Place Neighborhood Suburban Landmarks (Schools, Churches, Strip Malls, Water Towers)
   {
-    // Eastview Elementary School at (2580, -60)
+    // Eastview Elementary School at (2580, -60) & Outer East High School at (4680, 300)
     suburbLandmarkVB.addCentered(2580, 0, -60, 48, 8.5, 28, 0xb8664e, 0.04, true);
     suburbLandmarkVB.addCentered(2580, 8.5, -60, 50, 1.4, 30, 0x45494e, 0.03);
+    suburbLandmarkVB.addCentered(4680, 0, 300, 62, 11.0, 36, 0xa85842, 0.04, true);
+    suburbLandmarkVB.addCentered(4680, 11.0, 300, 64, 1.6, 38, 0x42474d, 0.03);
     // Eastview Church w/ Steeple at (2700, 300)
     suburbLandmarkVB.addCentered(2700, 0, 300, 18, 10.5, 28, 0xe8e3d8, 0.03, true);
     const steepleVB = new VoxelBuilder(seed++);
@@ -1042,14 +1351,18 @@ export function createCitySystem(
     stp.position.set(2700, 10.5, 308);
     registerBreak(stp, 'topple', 3.0, 26, 8, 1.8);
 
-    // Westpark Strip Mall & Diner at (-2580, 300)
+    // Westpark Strip Mall & Diner at (-2580, 300) & Southgate Plaza at (-180, 4620)
     suburbLandmarkVB.addCentered(-2580, 0, 300, 52, 6.4, 18, 0xc7bba8, 0.04, true);
     pushGlowingWindow(-2580, 3.0, 309.2, 42, 2.8, 0.2, 0, 1.9, 1);
+    suburbLandmarkVB.addCentered(-180, 0, 4620, 56, 7.2, 22, 0xc9bca8, 0.04, true);
+    pushGlowingWindow(-180, 3.5, 4608.8, 44, 3.0, 0.2, 0, 1.9, 1);
 
-    // North Oaks & Southgate Municipal Water Towers
+    // Municipal Water Towers across all 4 suburban quadrants
     for (const [wx, wz, dKey] of [
       [60, -2580, 'suburbsN'],
       [-60, 2580, 'suburbsS'],
+      [4560, -180, 'suburbsE'],
+      [-4620, 420, 'suburbsW'],
     ] as Array<[number, number, DistrictKey]>) {
       const wtVB = new VoxelBuilder(seed++);
       for (const lx of [-4.5, 4.5]) {
@@ -1066,35 +1379,45 @@ export function createCitySystem(
   }
   addVoxelGroupMesh(suburbLandmarkVB, districtMats.suburbsE);
 
-  for (let gx = -36; gx <= 35; gx++) {
-    for (let gz = -36; gz <= 35; gz++) {
+  for (let gx = -60; gx <= 59; gx++) {
+    for (let gz = -60; gz <= 59; gz++) {
       if (isCityParkCell(gx, gz)) continue;
-      // Skip neighborhood landmark blocks
       if ((gx === 21 && gz === -1) || (gx === 22 && gz === 2) || (gx === -22 && gz === 2)) continue;
       if ((gx === 0 && gz === -22) || (gx === -1 && gz === 21)) continue;
+      if ((gx === 38 && gz === 2) || (gx === -2 && gz === 38)) continue;
+      // Exclude Airport & Stadium superblocks
+      if (gx >= 23 && gx <= 29 && gz >= -24 && gz <= -17) continue;
+      if (gx >= -8 && gx <= -7 && gz >= 8 && gz <= 9) continue;
 
       const cx = gx * 120 + 60;
       const cz = gz * 120 + 60;
       if (Math.abs(cx - HIGHWAY_X) < 88 || Math.abs(cx - METRO_RIVER_X) < 95) continue;
 
       const rBlock = Math.hypot(cx, cz);
-      if (rBlock < 2000 || rBlock > 4480) continue;
+      if (rBlock < 2380 || rBlock > 7480) continue;
 
-      // Leave occasional organic greenbelt blocks in outer suburbs (> 3.6 km)
-      if (rBlock > 3600 && ((gx * 7 + gz * 13) & 3) === 0) continue;
+      // Leave occasional organic greenbelt blocks in outer suburbs
+      if (rBlock > 4600 && ((gx * 7 + gz * 13) & 3) === 0) continue;
 
-      // 6 Suburban houses per 120x120 block (North row facing North street, South row facing South street)
+      const district: SuburbDistrictKey =
+        Math.abs(cx) >= Math.abs(cz)
+          ? cx >= 0
+            ? 'suburbsE'
+            : 'suburbsW'
+          : cz < 0
+            ? 'suburbsN'
+            : 'suburbsS';
+
       const lotXs = [-27, 0, 27];
       for (const lx of lotXs) {
         for (const row of [-1, 1] as const) {
-          if (suburbHouses.length >= 420) break;
-          // Slight natural variation (skip ~12% lots for double yards)
-          if (rand() < 0.12) continue;
+          if (suburbHouses.length >= 1800) break;
+          if (rand() < 0.14) continue;
           const hx = cx + lx + (rand() - 0.5) * 3.0;
           const hz = cz + row * 24 + (rand() - 0.5) * 2.5;
           const rGZ = Math.hypot(hx, hz);
           const yaw = row < 0 ? Math.PI : 0;
-          const archetype = (Math.floor(rand() * 3) as 0 | 1 | 2);
+          const archetype = (Math.floor(rand() * 6) as HouseArchetype);
           const scaleX = 0.88 + rand() * 0.28;
           const scaleY = 0.90 + rand() * 0.24;
           const scaleZ = 0.88 + rand() * 0.26;
@@ -1102,6 +1425,7 @@ export function createCitySystem(
             x: hx,
             z: hz,
             yaw,
+            district,
             archetype,
             scaleX,
             scaleY,
@@ -1122,9 +1446,9 @@ export function createCitySystem(
     }
   }
 
-  // Group suburban houses into instanced archetype batches (using suburbsE shader for all suburban lighting + per-quadrant update? Wait: assign each house to one shared suburb InstancedMesh per archetype using averaged or dominant suburbs burn? Better: group per archetype across suburbs — only 12 draw calls total for 380+ houses!)
   const archBuckets: Array<{
-    arch: 0 | 1 | 2;
+    arch: HouseArchetype;
+    district: SuburbDistrictKey;
     houses: SuburbHouse[];
     wallMesh: THREE.InstancedMesh;
     roofMesh: THREE.InstancedMesh;
@@ -1135,64 +1459,74 @@ export function createCitySystem(
   const _hDummy = new THREE.Object3D();
   const _hCol = new THREE.Color();
 
-  for (const arch of [0, 1, 2] as const) {
-    const list = suburbHouses.filter((h) => h.archetype === arch);
-    if (list.length === 0) continue;
-
+  for (const arch of [0, 1, 2, 3, 4, 5] as const) {
     const geos = buildHouseArchetypeGeos(arch);
-    disposableGeos.push(geos.walls, geos.roof, geos.ruin, geos.win);
+    let archUsed = false;
+    for (const district of ['suburbsE', 'suburbsW', 'suburbsN', 'suburbsS'] as const) {
+      const list = suburbHouses.filter((h) => h.archetype === arch && h.district === district);
+      if (list.length === 0) continue;
+      archUsed = true;
 
-    const wallMesh = new THREE.InstancedMesh(geos.walls, districtInstMats.suburbsE, list.length);
-    const roofMesh = new THREE.InstancedMesh(geos.roof, districtInstMats.suburbsE, list.length);
-    const ruinMesh = new THREE.InstancedMesh(geos.ruin, districtInstMats.suburbsE, list.length);
-    const winGeo = geos.win.clone();
-    disposableGeos.push(winGeo);
-    const winMetaAttr = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 4), 4);
-    winGeo.setAttribute('aMeta', winMetaAttr);
-    const winMesh = new THREE.InstancedMesh(winGeo, windowMat, list.length);
+      const mat = districtInstMats[district];
+      const wallMesh = new THREE.InstancedMesh(geos.walls, mat, list.length);
+      const roofMesh = new THREE.InstancedMesh(geos.roof, mat, list.length);
+      const ruinMesh = new THREE.InstancedMesh(geos.ruin, mat, list.length);
+      const winGeo = geos.win.clone();
+      disposableGeos.push(winGeo);
+      const winMetaAttr = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 4), 4);
+      winGeo.setAttribute('aMeta', winMetaAttr);
+      const winMesh = new THREE.InstancedMesh(winGeo, windowMat, list.length);
 
-    wallMesh.frustumCulled = false;
-    roofMesh.frustumCulled = false;
-    ruinMesh.frustumCulled = false;
-    winMesh.frustumCulled = false;
+      wallMesh.frustumCulled = false;
+      roofMesh.frustumCulled = false;
+      ruinMesh.frustumCulled = false;
+      winMesh.frustumCulled = false;
 
-    for (let i = 0; i < list.length; i++) {
-      const h = list[i];
-      h.wallSlot = i;
-      h.roofSlot = i;
-      h.ruinSlot = i;
-      h.winSlot = i;
+      for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        h.wallSlot = i;
+        h.roofSlot = i;
+        h.ruinSlot = i;
+        h.winSlot = i;
 
-      _hDummy.position.set(h.x, 0, h.z);
-      _hDummy.rotation.set(0, h.yaw, 0);
-      _hDummy.scale.set(h.scaleX, h.scaleY, h.scaleZ);
-      _hDummy.updateMatrix();
+        _hDummy.position.set(h.x, 0, h.z);
+        _hDummy.rotation.set(0, h.yaw, 0);
+        _hDummy.scale.set(h.scaleX, h.scaleY, h.scaleZ);
+        _hDummy.updateMatrix();
 
-      wallMesh.setMatrixAt(i, _hDummy.matrix);
-      roofMesh.setMatrixAt(i, _hDummy.matrix);
-      winMesh.setMatrixAt(i, _hDummy.matrix);
+        wallMesh.setMatrixAt(i, _hDummy.matrix);
+        roofMesh.setMatrixAt(i, _hDummy.matrix);
+        winMesh.setMatrixAt(i, _hDummy.matrix);
 
-      // Hide ruin initially below ground
-      _hDummy.scale.set(0.001, 0.001, 0.001);
-      _hDummy.updateMatrix();
-      ruinMesh.setMatrixAt(i, _hDummy.matrix);
+        _hDummy.scale.set(0.001, 0.001, 0.001);
+        _hDummy.updateMatrix();
+        ruinMesh.setMatrixAt(i, _hDummy.matrix);
 
-      _hCol.setHex(PAL_SIDING[Math.floor(rand() * PAL_SIDING.length)]);
-      wallMesh.setColorAt(i, _hCol);
-      _hCol.setHex(PAL_ROOF_SHINGLE[Math.floor(rand() * PAL_ROOF_SHINGLE.length)]);
-      roofMesh.setColorAt(i, _hCol);
+        _hCol.setHex(PAL_SIDING[Math.floor(rand() * PAL_SIDING.length)]);
+        wallMesh.setColorAt(i, _hCol);
+        _hCol.setHex(PAL_ROOF_SHINGLE[Math.floor(rand() * PAL_ROOF_SHINGLE.length)]);
+        roofMesh.setColorAt(i, _hCol);
 
-      winMetaAttr.setXYZW(i, h.rGZ, 2.0, h.seed, 0);
+        winMetaAttr.setXYZW(i, h.rGZ, 2.0, h.seed, 0);
+      }
+      wallMesh.instanceMatrix.needsUpdate = true;
+      roofMesh.instanceMatrix.needsUpdate = true;
+      ruinMesh.instanceMatrix.needsUpdate = true;
+      winMesh.instanceMatrix.needsUpdate = true;
+      if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
+      if (roofMesh.instanceColor) roofMesh.instanceColor.needsUpdate = true;
+
+      group.add(wallMesh, roofMesh, ruinMesh, winMesh);
+      archBuckets.push({ arch, district, houses: list, wallMesh, roofMesh, ruinMesh, winMesh });
     }
-    wallMesh.instanceMatrix.needsUpdate = true;
-    roofMesh.instanceMatrix.needsUpdate = true;
-    ruinMesh.instanceMatrix.needsUpdate = true;
-    winMesh.instanceMatrix.needsUpdate = true;
-    if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
-    if (roofMesh.instanceColor) roofMesh.instanceColor.needsUpdate = true;
-
-    group.add(wallMesh, roofMesh, ruinMesh, winMesh);
-    archBuckets.push({ arch, houses: list, wallMesh, roofMesh, ruinMesh, winMesh });
+    if (archUsed) {
+      disposableGeos.push(geos.walls, geos.roof, geos.ruin, geos.win);
+    } else {
+      geos.walls.dispose();
+      geos.roof.dispose();
+      geos.ruin.dispose();
+      geos.win.dispose();
+    }
   }
 
   // ============================================================================
@@ -1210,12 +1544,12 @@ export function createCitySystem(
   disposableGeos.push(vehGeo);
 
   const PAL_CAR = [0x3c5266, 0x7c3e38, 0x4b5c49, 0x9c8b68, 0x2e3238, 0xb8bdc4, 0x5c4738];
-  const maxCars = 180;
+  const maxCars = 360;
   const vehMesh = new THREE.InstancedMesh(vehGeo, districtInstMats.midtown, maxCars);
   vehMesh.frustumCulled = false;
 
   for (let i = 0; i < maxCars; i++) {
-    const onSuburb = i >= 100;
+    const onSuburb = i >= 180;
     let vx: number;
     let vz: number;
     let yaw: number;
@@ -1226,14 +1560,14 @@ export function createCitySystem(
       vz = h.z + (h.yaw === 0 ? 11.5 : -11.5);
       yaw = (rand() > 0.5 ? 0.5 : -0.5) * Math.PI;
     } else {
-      const k = (Math.floor(rand() * 14) - 7) * 120;
+      const k = (Math.floor(rand() * 20) - 10) * 120;
       const axisZ = rand() > 0.5;
       if (axisZ) {
         vx = k + (rand() > 0.5 ? 3.5 : -3.5);
-        vz = (rand() - 0.5) * 1900;
+        vz = (rand() - 0.5) * 2500;
         yaw = 0;
       } else {
-        vx = (rand() - 0.5) * 1900;
+        vx = (rand() - 0.5) * 2500;
         vz = k + (rand() > 0.5 ? 3.5 : -3.5);
         yaw = Math.PI * 0.5;
       }
@@ -1276,19 +1610,21 @@ export function createCitySystem(
   if (vehMesh.instanceColor) vehMesh.instanceColor.needsUpdate = true;
   group.add(vehMesh);
 
-  // Boulevard streetlamp poles along major intersections (instanced)
+  // Boulevard streetlamp poles across expanded metropolis (instanced)
   const poleVB = new VoxelBuilder(9799);
   poleVB.addCentered(0, 0, 0, 0.36, 6.6, 0.36, 0x3b4047, 0.02, true);
   poleVB.addCentered(0.9, 6.4, 0, 1.8, 0.25, 0.28, 0x454a52, 0.02);
   const poleGeo = poleVB.build();
   disposableGeos.push(poleGeo);
   const poleCoords: Array<[number, number, number]> = [];
-  for (let kx = -18; kx <= 18; kx += 3) {
-    for (let kz = -18; kz <= 18; kz += 3) {
+  for (let kx = -30; kx <= 30; kx += 4) {
+    for (let kz = -30; kz <= 30; kz += 4) {
       const px = kx * 120 + 13.5;
       const pz = kz * 120 + 13.5;
       if (Math.hypot(px, pz) < 135 || Math.abs(px - METRO_RIVER_X) < 55) continue;
       if (Math.abs(px - HIGHWAY_X) < 60) continue;
+      if (px > 2760 && px < 3600 && pz > -2880 && pz < -1920) continue;
+      if (px > -960 && px < -720 && pz > 960 && pz < 1200) continue;
       poleCoords.push([px, pz, Math.PI * (kx % 2 === 0 ? 0.5 : 1.0)]);
       pushGlowingWindow(px, 6.15, pz, 0.72, 0.35, 0.72, 0, 3.8, 2);
     }
@@ -1329,9 +1665,9 @@ export function createCitySystem(
   }
 
   // ============================================================================
-  // 9. URBAN & SUBURBAN BLAST DEBRIS CLOUD (1,600 flying masonry/steel/timber chunks)
+  // 9. URBAN & SUBURBAN BLAST DEBRIS CLOUD (2,400 flying masonry/steel/timber chunks)
   // ============================================================================
-  const debrisCount = 1600;
+  const debrisCount = 2400;
   const debrisChunks: CityDebrisChunk[] = [];
   const debrisBox = new THREE.BoxGeometry(1, 1, 1);
   disposableGeos.push(debrisBox);
@@ -1340,16 +1676,16 @@ export function createCitySystem(
 
   const DEBRIS_PAL = [0x9e9585, 0x625a55, 0x8b5848, 0x4b535e, 0xd4cbb8, 0x3a322d, 0x89a0b4];
   for (let i = 0; i < debrisCount; i++) {
-    const isSuburb = i >= 1050;
+    const isSuburb = i >= 1400;
     let ox = 0;
     let oz = 0;
     let oy = 1.0;
     if (!isSuburb) {
       const ang = rand() * Math.PI * 2;
-      const rad = 160 + rand() * 1400;
+      const rad = 160 + rand() * 1900;
       ox = Math.cos(ang) * rad;
       oz = Math.sin(ang) * rad;
-      oy = 3 + rand() * (rad < 700 ? 48 : 16);
+      oy = 3 + rand() * (rad < 900 ? 52 : 18);
     } else if (suburbHouses.length > 0) {
       const sh = suburbHouses[Math.floor(rand() * suburbHouses.length)];
       ox = sh.x + (rand() - 0.5) * 8;
@@ -1446,6 +1782,8 @@ export function createCitySystem(
     applyDistrictFire('downtown', fires?.downtown);
     applyDistrictFire('midtown', fires?.midtown);
     applyDistrictFire('industrial', fires?.industrial);
+    applyDistrictFire('stadium', fires?.stadium);
+    applyDistrictFire('airport', fires?.airport);
     applyDistrictFire('suburbsE', fires?.suburbsE);
     applyDistrictFire('suburbsW', fires?.suburbsW);
     applyDistrictFire('suburbsN', fires?.suburbsN);

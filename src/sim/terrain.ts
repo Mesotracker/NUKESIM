@@ -59,19 +59,40 @@ export function isCityParkCell(gx: number, gz: number): boolean {
   if (gx >= 22 && gx <= 23 && gz >= -2 && gz <= -1) return true;
   // Southgate Memorial Park
   if (gx >= -3 && gx <= -2 && gz >= 21 && gz <= 22) return true;
+  // Outer East Meadow Park
+  if (gx >= 38 && gx <= 39 && gz >= -3 && gz <= -2) return true;
+  // Outer North Oaks Park
+  if (gx >= -1 && gx <= 0 && gz >= -40 && gz <= -39) return true;
+  // State University Quad Park
+  if (gx === -9 && gz >= -10 && gz <= -9) return true;
   return false;
 }
 
 export function isCityBridgeZ(kz: number): boolean {
-  return kz === 0 || kz === 4 || kz === -4 || kz === 8 || kz === -8 || kz === 16 || kz === -16;
+  return (
+    kz === 0 ||
+    kz === 4 ||
+    kz === -4 ||
+    kz === 8 ||
+    kz === -8 ||
+    kz === 16 ||
+    kz === -16 ||
+    kz === 24 ||
+    kz === -24 ||
+    kz === 32 ||
+    kz === -32
+  );
 }
 
 /**
  * Returns [0..1] paved city road / sidewalk mask for the 120 m urban & suburban grid.
  */
 export function getCityStreetMask(x: number, z: number): number {
-  if (Math.abs(x) > 4680 || Math.abs(z) > 4680) return 0;
+  if (Math.abs(x) > 7680 || Math.abs(z) > 7680) return 0;
   if (Math.abs(x - HIGHWAY_X) < 52) return 0;
+  // Stadium & Regional Airport superblocks (internal cross-streets suppressed; perimeter roads kept)
+  if (x > -955 && x < -725 && z > 965 && z < 1195) return 0;
+  if (x > 2765 && x < 3595 && z > -2875 && z < -1925) return 0;
   const r = Math.hypot(x, z);
   if (r < 126) return 1.0; // Grand Civic Plaza paving
 
@@ -300,9 +321,9 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   const nMid = (fbm2D(x * 0.0009 - 5.2, z * 0.0009 + 2.8, 3) - 0.5) * (isValley ? 6.2 : 4.5);
   const nFine = (noise2D(x * 0.0065 + 1.7, z * 0.0065 - 8.3) - 0.5) * 0.85;
 
-  // Flat inner floor around Ground Zero (or wide flat metropolis grade out to 5.4 km)
-  const basinFlat = isCity ? smoothstep(5400, 8400, r) : smoothstep(260, 2200, r);
-  let h = (nBroad + nMid) * basinFlat + nFine * (isCity ? smoothstep(5200, 7400, r) : smoothstep(55, 220, r));
+  // Flat inner floor around Ground Zero (or wide flat metropolis grade out to 8.4 km)
+  const basinFlat = isCity ? smoothstep(8400, 12200, r) : smoothstep(260, 2200, r);
+  let h = (nBroad + nMid) * basinFlat + nFine * (isCity ? smoothstep(7800, 10400, r) : smoothstep(55, 220, r));
 
   if (isValley) {
     // Gentle valley walls sloping slightly higher away from the river corridor
@@ -314,11 +335,12 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   }
 
   // Gentle rise moving south toward S-10000 (kept outside city suburbs in city mode)
-  h += (isCity ? smoothstep(6200, 11800, z) : smoothstep(4500, 11000, z)) * 14.0;
+  h += (isCity ? smoothstep(8600, 14000, z) : smoothstep(4500, 11000, z)) * 14.0;
 
-  // Smooth sculptural eastern escarpment / Timberline massif (broad foothills + rounded ridged crests)
+  // Smooth sculptural eastern escarpment / Timberline massif (pushed further out in City mode)
   const ridgeWarp = (fbm2D(z * 0.00018 + 19.0, 2.3, 4) - 0.5) * 3200;
-  const oscuraX = x - (9600 + ridgeWarp);
+  const mtnEastBase = isCity ? 12400 : 9600;
+  const oscuraX = x - (mtnEastBase + ridgeWarp);
   if (oscuraX > -2800) {
     const t = clamp((oscuraX + 2800) / 8600, 0, 1.5);
     const baseMassif = Math.pow(clamp(t, 0, 1), 1.45) * 860;
@@ -333,9 +355,9 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   }
 
   // Smooth western mountain spine (eroded foothills + rolling alpine ridges)
-  if (x < -9400) {
+  if (x < (isCity ? -12000 : -9400)) {
     const wanderingFront = (fbm2D(z * 0.00019 + 13.7, 2.4, 3) - 0.5) * 2200;
-    const depth = -x - 10300 + wanderingFront;
+    const depth = -x - (isCity ? 12800 : 10300) + wanderingFront;
     if (depth > 0) {
       const foothill = smoothstep(0, 5600, depth);
       const spine = smoothstep(2800, 12800, depth);
@@ -353,9 +375,9 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
     1.0 - smoothstep(-9200, -6800, x) * (1.0 - smoothstep(4200, 8200, x));
 
   // Northward mesas / Front Range foothills (smooth layered massifs, zero stair-step spikes)
-  if (z < -9700 && valleyOpenCorridor > 0.001) {
+  if (z < (isCity ? -12200 : -9700) && valleyOpenCorridor > 0.001) {
     const wanderingFront = (fbm2D(x * 0.00018 - 6.1, 8.8, 3) - 0.5) * 2400;
-    const depth = -z - 10800 + wanderingFront;
+    const depth = -z - (isCity ? 13200 : 10800) + wanderingFront;
     if (depth > 0) {
       const mesa = smoothstep(0, 6200, depth);
       const farSpine = smoothstep(3800, 13600, depth);
@@ -368,9 +390,9 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   }
 
   // Southern distant rim (flanking east & west beyond the open valley corridor)
-  if (z > 11000 && valleyOpenCorridor > 0.001) {
+  if (z > (isCity ? 13200 : 11000) && valleyOpenCorridor > 0.001) {
     const wanderingFront = (fbm2D(x * 0.00019 + 2.7, -9.1, 3) - 0.5) * 1900;
-    const depth = z - 12200 + wanderingFront;
+    const depth = z - (isCity ? 14200 : 12200) + wanderingFront;
     if (depth > 0) {
       const foothill = smoothstep(0, 6400, depth);
       const distant = smoothstep(3800, 13800, depth);
@@ -406,6 +428,8 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   const flattenSites: Array<[number, number, number, number, number]> = isCity
     ? [
         [0, 0, 160, 260, 0.0],
+        [-840, 1080, 180, 310, 0.0],
+        [3180, -2400, 560, 820, 0.0],
         [SITES.highway4k.x, SITES.highway4k.z, 95, 190, 0.0],
         [SITES.s10000.x, SITES.s10000.z, 150, 260, 12.0],
         [SITES.w10000.x, SITES.w10000.z, 125, 225, 4.0],
@@ -513,13 +537,13 @@ function pickTerrainColor(
     if (getHighwayMask(x, z) > 0.35) {
       return jitterHash > 0.5 ? 0x2a2e33 : 0x31363c;
     }
-    if (Math.max(Math.abs(x), Math.abs(z)) < 4850) {
+    if (Math.max(Math.abs(x), Math.abs(z)) < 7850) {
       const gx = Math.floor(x / 120);
       const gz = Math.floor(z / 120);
       if (getCityStreetMask(x, z) > 0.5) {
         return jitterHash > 0.5 ? 0x353940 : 0x3d4148;
       }
-      if (isCityParkCell(gx, gz) || Math.hypot(x, z) > 1950) {
+      if (isCityParkCell(gx, gz) || Math.hypot(x, z) > 2350) {
         return PAL_CITY_LAWN[Math.floor(jitterHash * PAL_CITY_LAWN.length)];
       }
       return PAL_CITY_SLAB[Math.floor(jitterHash * PAL_CITY_SLAB.length)];
@@ -1228,6 +1252,7 @@ const TERRAIN_VERT = /* glsl */ `
 
 const TERRAIN_FRAG = /* glsl */ `
   uniform float uTime;
+  uniform float uFireTime;
   uniform float uCraterProgress;
   uniform float uCraterRadius;
   uniform float uScorchRadius;
@@ -1297,10 +1322,10 @@ const TERRAIN_FRAG = /* glsl */ `
       }
     }
 
-    // Crisp procedural Metropolis & Suburbs street grid, Civic Plaza, Parks & Suburban lots
+    // Crisp procedural Metropolis & Suburbs street grid, Civic Plaza, Parks, Stadium, Airport & Suburban lots
     float cityStreetGlow = 0.0;
-    if (uCityMode > 0.5 && max(abs(vWorldPos.x), abs(vWorldPos.z)) < 4740.0 && abs(vWorldPos.x + 4000.0) > 42.0) {
-      float cityFade = 1.0 - smoothstep(2600.0, 9600.0, vDist);
+    if (uCityMode > 0.5 && max(abs(vWorldPos.x), abs(vWorldPos.z)) < 7740.0 && abs(vWorldPos.x + 4000.0) > 42.0) {
+      float cityFade = 1.0 - smoothstep(4200.0, 12800.0, vDist);
       vec2 gridIdx = floor(vWorldPos.xz / 120.0 + 0.5);
       vec2 cellCoord = floor(vWorldPos.xz / 120.0);
       vec2 nearestRoad = gridIdx * 120.0;
@@ -1317,31 +1342,39 @@ const TERRAIN_FRAG = /* glsl */ `
       float asphHalfZ = mix(mix(5.2, 8.2, isAveZ), 12.6, isBlvdZ);
       float sideHalfZ = asphHalfZ + 3.4;
 
-      // Park bounds (Emerald Central Park [240..600] + neighborhood parks)
+      // Park bounds (Emerald Central Park + neighborhood & outer suburban parks + University quad)
       float inCentralPark = step(242.0, vWorldPos.x) * step(vWorldPos.x, 598.0) * step(242.0, vWorldPos.z) * step(vWorldPos.z, 598.0);
       float inNorthPark = step(-118.0, vWorldPos.x) * step(vWorldPos.x, 118.0) * step(-2878.0, vWorldPos.z) * step(vWorldPos.z, -2642.0);
       float inWestPark = step(-2638.0, vWorldPos.x) * step(vWorldPos.x, -2522.0) * step(242.0, vWorldPos.z) * step(vWorldPos.z, 478.0);
       float inEastPark = step(2642.0, vWorldPos.x) * step(vWorldPos.x, 2878.0) * step(-238.0, vWorldPos.z) * step(vWorldPos.z, -2.0);
       float inSouthPark = step(-358.0, vWorldPos.x) * step(vWorldPos.x, -122.0) * step(2522.0, vWorldPos.z) * step(vWorldPos.z, 2758.0);
-      float inPark = clamp(inCentralPark + inNorthPark + inWestPark + inEastPark + inSouthPark, 0.0, 1.0);
+      float inOuterEastPark = step(4562.0, vWorldPos.x) * step(vWorldPos.x, 4798.0) * step(-358.0, vWorldPos.z) * step(vWorldPos.z, -122.0);
+      float inOuterNorthPark = step(-118.0, vWorldPos.x) * step(vWorldPos.x, 118.0) * step(-4798.0, vWorldPos.z) * step(vWorldPos.z, -4562.0);
+      float inUnivPark = step(-1078.0, vWorldPos.x) * step(vWorldPos.x, -962.0) * step(-1198.0, vWorldPos.z) * step(vWorldPos.z, -962.0);
+      float inPark = clamp(inCentralPark + inNorthPark + inWestPark + inEastPark + inSouthPark + inOuterEastPark + inOuterNorthPark + inUnivPark, 0.0, 1.0);
+
+      // Stadium & Regional Airport superblocks (internal roads cleared; custom turf & runway markings)
+      float inStadium = step(-954.0, vWorldPos.x) * step(vWorldPos.x, -726.0) * step(966.0, vWorldPos.z) * step(vWorldPos.z, 1194.0);
+      float inAirport = step(2766.0, vWorldPos.x) * step(vWorldPos.x, 3594.0) * step(-2874.0, vWorldPos.z) * step(vWorldPos.z, -1926.0);
+      float inSpecial = clamp(inStadium + inAirport, 0.0, 1.0);
 
       float overRiver = 1.0 - smoothstep(32.0, 44.0, abs(vWorldPos.x + 1560.0));
       float inPlaza = 1.0 - smoothstep(118.0, 134.0, rGZ);
 
       float roadMaskX = (1.0 - smoothstep(sideHalfX - 0.5, sideHalfX + 0.5, dxR)) *
-                        step(40.0, abs(nearestRoad.x + 1560.0)) * (1.0 - inPark) * (1.0 - inPlaza);
+                        step(40.0, abs(nearestRoad.x + 1560.0)) * (1.0 - inPark) * (1.0 - inPlaza) * (1.0 - inSpecial);
       float roadMaskZ = (1.0 - smoothstep(sideHalfZ - 0.5, sideHalfZ + 0.5, dzR)) *
-                        (1.0 - overRiver) * (1.0 - inPark) * (1.0 - inPlaza);
+                        (1.0 - overRiver) * (1.0 - inPark) * (1.0 - inPlaza) * (1.0 - inSpecial);
       float asphMaskX = (1.0 - smoothstep(asphHalfX - 0.4, asphHalfX + 0.4, dxR)) *
-                        step(40.0, abs(nearestRoad.x + 1560.0)) * (1.0 - inPark) * (1.0 - inPlaza);
+                        step(40.0, abs(nearestRoad.x + 1560.0)) * (1.0 - inPark) * (1.0 - inPlaza) * (1.0 - inSpecial);
       float asphMaskZ = (1.0 - smoothstep(asphHalfZ - 0.4, asphHalfZ + 0.4, dzR)) *
-                        (1.0 - overRiver) * (1.0 - inPark) * (1.0 - inPlaza);
+                        (1.0 - overRiver) * (1.0 - inPark) * (1.0 - inPlaza) * (1.0 - inSpecial);
 
       float anySidewalk = clamp(max(roadMaskX, roadMaskZ), 0.0, 1.0);
       float anyAsphalt = clamp(max(asphMaskX, asphMaskZ), 0.0, 1.0);
 
       vec3 urbanBlockCol = mix(vec3(0.30, 0.31, 0.33), vec3(0.35, 0.36, 0.38), hash21(cellCoord + 19.0)) + speck * 0.45;
-      float isSuburb = smoothstep(1860.0, 2060.0, max(abs(vWorldPos.x), abs(vWorldPos.z)));
+      float isSuburb = smoothstep(2350.0, 2650.0, max(abs(vWorldPos.x), abs(vWorldPos.z)));
       float grassN = vnoise(vWorldPos.xz * 0.045);
       vec3 suburbLawn = mix(vec3(0.16, 0.33, 0.14), vec3(0.24, 0.42, 0.18), grassN) + speck * 0.35;
 
@@ -1355,6 +1388,27 @@ const TERRAIN_FRAG = /* glsl */ `
         vec3 parkGrass = mix(vec3(0.15, 0.36, 0.14), vec3(0.23, 0.45, 0.19), grassN) + speck * 0.3;
         float walkPath = 1.0 - smoothstep(2.2, 3.4, abs(inBlockPos.x * 0.72 + inBlockPos.y * 0.68));
         baseLot = mix(parkGrass, vec3(0.56, 0.53, 0.48), walkPath * 0.75);
+      }
+      if (inStadium > 0.5) {
+        vec2 stP = vWorldPos.xz - vec2(-840.0, 1080.0);
+        float inPitch = step(abs(stP.x), 46.0) * step(abs(stP.y), 68.0);
+        float mowStripe = mod(floor((stP.y + 68.0) / 8.5), 2.0);
+        vec3 turfCol = mix(vec3(0.14, 0.42, 0.16), vec3(0.18, 0.49, 0.20), mowStripe);
+        float yardLine = (1.0 - smoothstep(0.22, 0.45, abs(mod(stP.y + 68.0, 13.6) - 6.8))) * step(abs(stP.x), 43.0);
+        float midCircle = (1.0 - smoothstep(0.35, 0.75, abs(length(stP) - 11.0)));
+        turfCol = mix(turfCol, vec3(0.90, 0.92, 0.90), clamp(yardLine + midCircle, 0.0, 1.0) * 0.85);
+        baseLot = mix(vec3(0.34, 0.35, 0.38) + speck * 0.4, turfCol, inPitch);
+      }
+      if (inAirport > 0.5) {
+        vec3 tarmac = vec3(0.22, 0.23, 0.25) + speck * 0.45;
+        vec3 runwayCol = vec3(0.11, 0.12, 0.135) + speck * 0.5;
+        float onRunway = step(3272.0, vWorldPos.x) * step(vWorldPos.x, 3336.0) * step(-2840.0, vWorldPos.z) * step(vWorldPos.z, -1960.0);
+        float onTaxi = step(3170.0, vWorldPos.x) * step(vWorldPos.x, 3272.0) * step(-2680.0, vWorldPos.z) * step(vWorldPos.z, -2120.0);
+        float rwyStripe = (1.0 - smoothstep(0.45, 0.85, abs(vWorldPos.x - 3304.0))) * step(0.42, fract(vWorldPos.z * 0.025)) * onRunway;
+        float edgeStripe = (1.0 - smoothstep(0.35, 0.7, abs(abs(vWorldPos.x - 3304.0) - 29.5))) * onRunway;
+        float pianoKeys = (step(2810.0, -vWorldPos.z) + step(vWorldPos.z, -2810.0)) * step(0.45, fract(vWorldPos.x * 0.22)) * step(abs(vWorldPos.x - 3304.0), 26.0) * onRunway;
+        runwayCol = mix(runwayCol, vec3(0.90, 0.90, 0.86), clamp(rwyStripe + edgeStripe + pianoKeys, 0.0, 1.0) * 0.88);
+        baseLot = mix(tarmac, runwayCol, clamp(onRunway + onTaxi * 0.75, 0.0, 1.0));
       }
       if (inPlaza > 0.05) {
         float checker = mod(floor(vWorldPos.x * 0.25) + floor(vWorldPos.z * 0.25), 2.0);
@@ -1390,7 +1444,7 @@ const TERRAIN_FRAG = /* glsl */ `
       // Warm pre-dawn streetlamp glow pools at intersections & boulevards
       float dCorner = length(vec2(dxR - sideHalfX, dzR - sideHalfZ));
       float dInter = length(vec2(dxR, dzR));
-      cityStreetGlow = (exp(-pow(dCorner / 11.0, 2.0)) * 0.55 + exp(-pow(dInter / 19.0, 2.0)) * 0.35) * (1.0 - inPark) * (1.0 - overRiver);
+      cityStreetGlow = (exp(-pow(dCorner / 11.0, 2.0)) * 0.55 + exp(-pow(dInter / 19.0, 2.0)) * 0.35) * (1.0 - inPark) * (1.0 - overRiver) * (1.0 - inSpecial);
     }
 
     // Continuous crisp paved 2-lane US-85 / Colorado Highway at x = -4000 (4 km W of GZ)
@@ -1463,7 +1517,7 @@ const TERRAIN_FRAG = /* glsl */ `
         float sootAmt = patchMask * clamp(uForestBurn * 0.65 + uForestSmolder * 0.85, 0.0, 0.92);
         albedo = mix(albedo, vec3(0.055, 0.048, 0.044), sootAmt);
         float coalVeins = smoothstep(0.76, 0.96, vnoise(vWorldPos.xz * 0.28) + (cellNoise - 0.5) * 0.35);
-        float coalGlow = coalVeins * patchMask * clamp(uForestBurn * 0.7 + uForestSmolder * 0.9, 0.0, 1.0) * (0.65 + 0.35 * sin(uTime * 2.6 + wfN * 14.0));
+        float coalGlow = coalVeins * patchMask * clamp(uForestBurn * 0.7 + uForestSmolder * 0.9, 0.0, 1.0) * (0.65 + 0.35 * sin(uFireTime * 2.6 + wfN * 14.0));
         emissive += vec3(1.0, 0.28, 0.04) * coalGlow * 1.05;
       }
     }
@@ -1561,7 +1615,8 @@ export interface TerrainSystem {
     fogEast: THREE.Color,
     fogZenith: THREE.Color,
     wallTime?: number,
-    forestFire?: ForestFireState
+    forestFire?: ForestFireState,
+    fireTime?: number
   ) => void;
   dispose: () => void;
 }
@@ -1580,6 +1635,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
 
   const uniforms = {
     uTime: { value: -3.0 },
+    uFireTime: { value: 0 },
     uCraterProgress: { value: 0 },
     uCraterRadius: { value: 172 },
     uScorchRadius: { value: 740 },
@@ -1802,6 +1858,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   // ---- Instanced Microvoxel Flora (Creosote/Yucca/Rocks OR Forested Trees) ----
   const scrubUniforms = {
     uWallTime: { value: 0 },
+    uFireTime: { value: 0 },
     uSimTime: uniforms.uTime,
     uShockRadius: uniforms.uShockRadius,
     uScorchRadius: uniforms.uScorchRadius,
@@ -1946,7 +2003,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         [SITES.s10000.x, SITES.s10000.z, 36, 195, 0.12],
         [SITES.w10000.x, SITES.w10000.z, 36, 200, 0.10],
         [SITES.n10000.x, SITES.n10000.z, 36, 200, 0.10],
-        [0, 0, 4900, 10500, 0.68],
+        [0, 0, 7900, 14500, 0.68],
       ]
     : [
         [0, 0, 28, 220, 0.22],
@@ -1981,7 +2038,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     const x = cl[0] + Math.cos(ang) * rad;
     const z = cl[1] + Math.sin(ang) * rad;
     if (isCity) {
-      if (Math.max(Math.abs(x), Math.abs(z)) < 4850) continue;
+      if (Math.max(Math.abs(x), Math.abs(z)) < 7850) continue;
     } else if (getRoadMask(x, z) > 0.25) {
       continue;
     }
@@ -2081,6 +2138,10 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     ? [
         [0, 0, 128],
         [420, 420, 26], // Central Park pond clearing
+        [-840, 1080, 130], // Metro Stadium bowl & plaza
+        [3180, -2400, 480], // Metro Regional Airport tarmac & runways
+        [-780, -900, 95], // Metro General Hospital
+        [-1020, -1140, 95], // State University Quad
         [SITES.highway4k.x, SITES.highway4k.z, 36],
         [SITES.s10000.x, SITES.s10000.z, 68],
         [SITES.w10000.x, SITES.w10000.z, 54],
@@ -2120,17 +2181,20 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
 
   const treeZones: Array<[number, number, number, number, number]> = isCity
     ? [
-        [420, 420, 28, 175, 0.09], // Emerald Central Park groves
-        [0, -2760, 10, 115, 0.03], // North Oaks park
+        [420, 420, 28, 175, 0.06], // Emerald Central Park groves
+        [0, -2760, 10, 115, 0.02], // North Oaks park
         [-2580, 360, 10, 105, 0.02], // Westpark green
         [2760, -120, 10, 115, 0.02], // Eastview park
         [-240, 2640, 10, 115, 0.02], // Southgate park
-        [0, 0, 1980, 4620, 0.48], // Suburban yards, greenbelts & boulevards
-        [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1250, 0.04],
-        [SITES.co_salida.x, SITES.co_salida.z, 138, 1250, 0.04],
-        [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1250, 0.04],
-        [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1250, 0.04],
-        [0, 0, 4900, 17500, 0.18], // Outer metro hills & foothills
+        [4680, -240, 10, 115, 0.02], // Outer East park
+        [0, -4680, 10, 115, 0.02], // Outer North Oaks park
+        [-1020, -1080, 15, 110, 0.02], // University Quad groves
+        [0, 0, 2400, 7500, 0.52], // Expanded suburban yards, greenbelts & boulevards
+        [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1250, 0.03],
+        [SITES.co_salida.x, SITES.co_salida.z, 138, 1250, 0.03],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1250, 0.03],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1250, 0.03],
+        [0, 0, 7900, 19500, 0.16], // Outer metro hills & foothills
       ]
     : isValley
       ? [
@@ -2162,7 +2226,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
           [0, 0, 4200, 14500, 0.07], // Foothill pinyon & ponderosa belt
         ];
 
-  const totalTreeTarget = isCity ? 11500 : isValley ? 21000 : 6400;
+  const totalTreeTarget = isCity ? 18000 : isValley ? 21000 : 6400;
   const archetypeBuckets: Record<
     TreeArchetype,
     {
@@ -2207,8 +2271,10 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
 
     if (getHighwayMask(x, z) > 0.12) continue;
     if (isCity) {
-      const inMetroBounds = Math.abs(x) < 4680 && Math.abs(z) < 4680;
+      const inMetroBounds = Math.abs(x) < 7680 && Math.abs(z) < 7680;
       if (inMetroBounds) {
+        if (x > -960 && x < -720 && z > 960 && z < 1200) continue;
+        if (x > 2760 && x < 3600 && z > -2880 && z < -1920) continue;
         if (getCityStreetMask(x, z) > 0.1) continue;
         if (Math.abs(x - HIGHWAY_X) < 62) continue;
         const gx = Math.floor(x / 120);
@@ -2216,7 +2282,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         const inPark = isCityParkCell(gx, gz);
         const onRiverEsplanade = Math.abs(x - METRO_RIVER_X) > 46 && Math.abs(x - METRO_RIVER_X) < 110;
         if (!inPark && !onRiverEsplanade) {
-          if (Math.max(Math.abs(x), Math.abs(z)) < 1940) continue;
+          if (Math.max(Math.abs(x), Math.abs(z)) < 2380) continue;
           // Inside suburban block: keep clear of house lot bands (|lz| in 13..35)
           const lz = z - (gz * 120 + 60);
           if (Math.abs(lz) > 10 && Math.abs(lz) < 35) continue;
@@ -2252,7 +2318,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     let wRatio: number;
 
     if (isCity) {
-      const inMetro = Math.abs(x) < 4700 && Math.abs(z) < 4700;
+      const inMetro = Math.abs(x) < 7700 && Math.abs(z) < 7700;
       if (inMetro) {
         species = spRoll < 0.62 ? 'aspen' : spRoll < 0.86 ? 'ponderosa' : 'spruce';
       } else if (y > 95) {
@@ -2297,7 +2363,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       wRatio = 0.48 + tRand() * 0.22;
     } else if (species === 'aspen') {
       pal = palAspen;
-      h = isCity && Math.abs(x) < 4700 && Math.abs(z) < 4700 ? 8.5 + tRand() * 9.5 : 7.2 + tRand() * 10.5;
+      h = isCity && Math.abs(x) < 7700 && Math.abs(z) < 7700 ? 8.5 + tRand() * 9.5 : 7.2 + tRand() * 10.5;
       wRatio = 0.56 + tRand() * 0.26;
     } else {
       pal = palJuniper;
@@ -2327,6 +2393,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       attribute float aYaw;
       attribute vec2 aSeed;
       uniform float uWallTime;
+      uniform float uFireTime;
       uniform float uSimTime;
       uniform float uShockRadius;
       uniform float uScorchRadius;
@@ -2400,10 +2467,10 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         vec3 nr = vec3(normal.x * cs - normal.z * sn, normal.y, normal.x * sn + normal.z * cs);
 
         // Ambient valley wind sway + cyclonic firestorm wind buffeting when forest firestorm is active
-        float ambientBreeze = sin(uWallTime * 1.35 + aOffset.x * 0.025 + aSeed.x * 6.283) * 0.022 * (1.0 - passed * 0.8);
-        float stormWind = sin(uWallTime * 4.8 + aSeed.x * 19.0 + aOffset.z * 0.03) * uForestStorm * wildfireMask * 0.068;
+        float ambientBreeze = sin(uFireTime * 1.35 + aOffset.x * 0.025 + aSeed.x * 6.283) * 0.022 * (1.0 - passed * 0.8);
+        float stormWind = sin(uFireTime * 4.8 + aSeed.x * 19.0 + aOffset.z * 0.03) * uForestStorm * wildfireMask * 0.068;
         pr.x += (ambientBreeze + stormWind) * pr.y;
-        pr.z += cos(uWallTime * 4.2 + aSeed.y * 17.0) * uForestStorm * wildfireMask * 0.045 * pr.y;
+        pr.z += cos(uFireTime * 4.2 + aSeed.y * 17.0) * uForestStorm * wildfireMask * 0.045 * pr.y;
 
         // Radial blast direction with natural terrain scatter
         vec2 outDir = rGZ > 0.1 ? aOffset.xz / rGZ : vec2(1.0, 0.0);
@@ -2459,7 +2526,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         // 1) Pre-shock canopy flashover (flickering yellow-orange on GZ-facing crown)
         // 2) Blast snuff knockdown when supersonic shock wave slams through
         // 3) Re-ignited long-burning wildfire & firestorm trunk/crown blaze + cherry-red smoldering wood coals
-        float flicker = 0.72 + 0.28 * sin(uWallTime * 11.5 + aSeed.x * 37.0 + aSeed.y * 19.0);
+        float flicker = 0.72 + 0.28 * sin(uFireTime * 11.5 + aSeed.x * 37.0 + aSeed.y * 19.0);
         float preShockFire =
           thermalIgnited * isFoliage * (1.0 - passed * 0.85) * (0.42 + 0.58 * gzFacing) * flicker;
         float longBurnEnvelope = smoothstep(5.0, 22.0, uSimTime) * (1.0 - smoothstep(260.0, 580.0, uSimTime) * 0.78);
@@ -2469,7 +2536,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
         float postSmolder =
           wildfireMask * smoothstep(28.0, 110.0, uSimTime) *
           (0.28 + 0.55 * (1.0 - isFoliage)) * clamp(uForestSmolder + uForestBurn * 0.4, 0.0, 1.0) *
-          (0.75 + 0.25 * sin(uWallTime * 3.8 + aSeed.y * 29.0));
+          (0.75 + 0.25 * sin(uFireTime * 3.8 + aSeed.y * 29.0));
 
         vEmissive =
           vec3(1.25, 0.52, 0.10) * preShockFire * 1.45 +
@@ -2555,9 +2622,11 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     fogEast: THREE.Color,
     fogZenith: THREE.Color,
     wallTime = 0,
-    forestFire?: ForestFireState
+    forestFire?: ForestFireState,
+    fireTime = wallTime
   ) => {
     uniforms.uTime.value = blast.t;
+    uniforms.uFireTime.value = fireTime;
     uniforms.uCraterProgress.value = blast.craterProgress;
     uniforms.uCraterRadius.value = blast.craterRadius;
     uniforms.uScorchRadius.value = blast.scorchRadius;
@@ -2580,6 +2649,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
 
     waterUniforms.uWallTime.value = wallTime;
     scrubUniforms.uWallTime.value = wallTime;
+    scrubUniforms.uFireTime.value = fireTime;
     scrubUniforms.uDirectIgniteRadius.value = forestFire?.directIgniteRadiusM ?? 0;
     scrubUniforms.uForestStorm.value = forestFire?.firestormIntensity ?? 0;
     const blastScale = Math.cbrt(Math.max(0.001, blast.yieldKt) / YIELD_KT);

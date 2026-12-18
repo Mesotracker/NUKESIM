@@ -454,7 +454,7 @@ export function createHighwaySystem(mapId: MapId = 'desert', initialYieldKt = YI
   const guardRails: GuardRailSeg[] = [];
   const rand = mulberry32(85041945);
   for (let gz = -720; gz <= 720; gz += 24) {
-    if (mapId === 'city' && (Math.abs(gz) < 22 || Math.abs(Math.abs(gz) - 480) < 22)) continue;
+    if (mapId === 'city' && (Math.abs(gz) % 120 < 22 || Math.abs(Math.abs(gz) - 480) < 22)) continue;
     for (const side of [-1, 1] as Array<-1 | 1>) {
       const gx = HIGHWAY_X + side * 7.6;
       const gy = getTerrainHeight(gx, gz, mapId);

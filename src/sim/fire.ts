@@ -29,6 +29,8 @@ export type FireRegionId =
   | 'city_downtown'
   | 'city_midtown'
   | 'city_industrial'
+  | 'city_stadium'
+  | 'city_airport'
   | 'city_suburbs_e'
   | 'city_suburbs_w'
   | 'city_suburbs_n'
@@ -568,7 +570,7 @@ export function createFireSystem(
       pushZone('city_downtown', kind, bx, bz, rad, hs, 720, 5.8, 2.0, 14 + rand() * 24, true);
     }
 
-    // Central Park & neighborhood park woodland fires
+    // Central Park & outer neighborhood park woodland fires
     const parkSpots: Array<[number, number, number]> = [
       [310, 320, 34],
       [520, 320, 34],
@@ -578,12 +580,17 @@ export function createFireSystem(
       [-1860, 1860, 38],
       [1860, -1860, 38],
       [-1860, -1860, 38],
+      [3180, 1860, 42],
+      [-3180, 1860, 42],
+      [1860, -3180, 42],
+      [-1860, -3180, 42],
+      [3660, -1260, 42],
     ];
     for (const [px, pz, pr] of parkSpots) {
       pushZone('city_park', 'forest', px, pz, pr, 15, 420, 3.9, 2.8, 12 + rand() * 22, true);
     }
 
-    // Midtown commercial avenues
+    // Midtown commercial avenues, Hospital & State University
     const midtownSpots: Array<[number, number, number, 'village' | 'fuel']> = [
       [1080, -660, 16, 'village'],
       [1080, -420, 15, 'village'],
@@ -593,29 +600,59 @@ export function createFireSystem(
       [1200, -1140, 15, 'village'],
       [-900, -540, 15, 'village'],
       [-1020, 300, 15, 'village'],
-      [-780, -1020, 14, 'village'],
+      [-780, -900, 18, 'village'], // Metro General Hospital
+      [-1020, -1140, 19, 'village'], // State University Quad
       [300, -1140, 15, 'village'],
       [-180, 1020, 15, 'village'],
       [660, 1020, 14, 'village'],
+      [1620, -660, 16, 'village'],
+      [-1620, 660, 16, 'village'],
+      [-1740, -780, 15, 'village'],
+      [660, -1740, 15, 'village'],
+      [-420, 1860, 15, 'village'],
     ];
     for (const [mx, mz, mr, mk] of midtownSpots) {
-      pushZone('city_midtown', mk, mx, mz, mr, 16, 600, 5.5, 1.9, 18 + rand() * 26, true);
+      pushZone('city_midtown', mk, mx, mz, mr, 16, 620, 5.5, 1.9, 18 + rand() * 26, true);
     }
 
-    // East Rail & Power Industrial District
+    // Metro Municipal Stadium (-840, 1080)
+    const stadiumSpots: Array<[number, number, number, number, 'village' | 'fuel']> = [
+      [-840, 1080, 22, 18, 'village'],
+      [-756, 996, 16, 20, 'village'], // Press box & floodlight tower
+      [-910, 1140, 16, 16, 'fuel'], // Concessions & generator plant
+    ];
+    for (const [sx, sz, sr, sh, sk] of stadiumSpots) {
+      pushZone('city_stadium', sk, sx, sz, sr, sh, 640, 5.1, 1.75, 14 + rand() * 22, true);
+    }
+
+    // Metro Regional Airport (3090, -2400)
+    const airportSpots: Array<[number, number, number, number, 'village' | 'fuel']> = [
+      [3090, -2400, 22, 18, 'village'], // Main Terminal Concourse
+      [3020, -2600, 20, 20, 'fuel'], // Maintenance Hangars & Avgas
+      [3185, -2460, 18, 22, 'fuel'], // Parked Jetliners & Fuel Farm
+      [3050, -2420, 15, 22, 'village'], // ATC Control Tower
+      [3020, -2190, 18, 18, 'fuel'], // South Hangar & Fuel Tanks
+    ];
+    for (const [ax, az, ar, ah, ak] of airportSpots) {
+      pushZone('city_airport', ak, ax, az, ar, ah, 760, 4.3, 1.45, 14 + rand() * 24, true);
+    }
+
+    // East Rail & Power Industrial / Refinery District (expanded)
     const industrialSpots: Array<[number, number, number, number, 'village' | 'fuel']> = [
-      [1320, 1320, 20, 22, 'fuel'], // Power plant turbine hall & transformers
-      [1440, 1180, 16, 20, 'fuel'], // Crude oil storage tanks
-      [1180, 1440, 16, 18, 'fuel'], // Chemical & refinery tanks
-      [1560, 1320, 18, 16, 'village'], // Foundry & warehouse
-      [1320, 1560, 16, 15, 'village'], // Freight depot
-      [1680, 1080, 15, 16, 'fuel'], // Rail tanker siding
+      [1380, 1380, 22, 24, 'fuel'], // Power plant turbine hall & stacks
+      [1440, 1180, 18, 20, 'fuel'], // Crude oil storage tanks
+      [1180, 1440, 18, 18, 'fuel'], // Chemical & refinery tanks
+      [1560, 1320, 18, 17, 'village'], // Foundry & warehouse
+      [1320, 1560, 16, 16, 'village'], // Freight depot
+      [1680, 1080, 16, 18, 'fuel'], // Rail tanker siding
+      [1620, 1500, 20, 22, 'fuel'], // Hyperboloid cooling towers & transformer yard
+      [1860, 1680, 18, 18, 'fuel'], // Outer tank farm
     ];
     for (const [ix, iz, ir, ih, ik] of industrialSpots) {
       pushZone('city_industrial', ik, ix, iz, ir, ih, 780, 4.4, 1.35, 12 + rand() * 20, true);
     }
 
-    // Four Suburban Quadrants (2,000 m .. 4,200 m residential homes + yards)
+    // Four Enlarged Suburban Quadrants (2,100 m .. 6,750 m across E/W/N/S)
     const suburbSpecs: Array<{
       region: FireRegionId;
       points: Array<[number, number, 'village' | 'fuel' | 'forest']>;
@@ -623,33 +660,37 @@ export function createFireSystem(
       {
         region: 'city_suburbs_e',
         points: [
-          [2220, 180, 'village'], [2580, -300, 'village'], [2820, 180, 'village'], [2820, 540, 'village'],
-          [3180, -180, 'village'], [3420, 420, 'village'], [3660, -660, 'village'], [3900, 180, 'village'],
-          [2460, 900, 'village'], [3060, 1260, 'fuel'], [3540, 900, 'forest'], [2700, -1020, 'village'],
+          [2460, 180, 'village'], [2580, -60, 'village'], [2820, 540, 'village'], [3180, -180, 'village'],
+          [3420, 420, 'village'], [3660, -660, 'village'], [4140, 180, 'village'], [4680, 300, 'village'],
+          [4980, -420, 'village'], [5340, 900, 'fuel'], [5760, -180, 'forest'], [6180, 540, 'village'],
+          [6480, -1020, 'village'], [3900, 1500, 'village'], [4740, -1380, 'fuel'], [5580, 2100, 'village'],
         ],
       },
       {
         region: 'city_suburbs_w',
         points: [
-          [-2100, 180, 'village'], [-2460, -420, 'village'], [-2700, 420, 'village'], [-2700, -180, 'village'],
-          [-3060, 300, 'village'], [-3300, -540, 'village'], [-3540, 660, 'village'], [-3780, -180, 'village'],
-          [-2340, 1020, 'village'], [-2940, -1140, 'fuel'], [-3420, 180, 'forest'], [-2580, 1500, 'village'],
+          [-2340, 180, 'village'], [-2580, 300, 'village'], [-2700, -180, 'village'], [-3060, 300, 'village'],
+          [-3300, -540, 'village'], [-3540, 660, 'village'], [-4260, 180, 'village'], [-4620, 420, 'village'],
+          [-4980, -300, 'village'], [-5340, 900, 'fuel'], [-5760, 180, 'forest'], [-6180, -660, 'village'],
+          [-6480, 1140, 'village'], [-4380, -1260, 'village'], [-5100, 1740, 'fuel'], [-5820, -2100, 'village'],
         ],
       },
       {
         region: 'city_suburbs_n',
         points: [
-          [180, -2220, 'village'], [-300, -2580, 'village'], [180, -2820, 'village'], [660, -2820, 'village'],
-          [-420, -3180, 'village'], [420, -3420, 'village'], [-780, -3660, 'village'], [180, -3900, 'village'],
-          [1020, -2460, 'village'], [-1140, -2940, 'fuel'], [660, -3300, 'forest'], [-540, -2220, 'village'],
+          [180, -2460, 'village'], [-300, -2580, 'village'], [660, -2820, 'village'], [-420, -3180, 'village'],
+          [420, -3420, 'village'], [-780, -3660, 'village'], [180, -4260, 'village'], [180, -4680, 'village'],
+          [-540, -5040, 'village'], [900, -5340, 'fuel'], [-180, -5760, 'forest'], [660, -6180, 'village'],
+          [-1020, -6480, 'village'], [1380, -4140, 'village'], [-1620, -4980, 'fuel'], [2100, -5580, 'village'],
         ],
       },
       {
         region: 'city_suburbs_s',
         points: [
-          [-180, 2220, 'village'], [300, 2580, 'village'], [-180, 2820, 'village'], [-660, 2820, 'village'],
-          [420, 3180, 'village'], [-420, 3420, 'village'], [780, 3660, 'village'], [-180, 3900, 'village'],
-          [-1020, 2460, 'village'], [1140, 2940, 'fuel'], [-660, 3300, 'forest'], [540, 2220, 'village'],
+          [-180, 2460, 'village'], [300, 2580, 'village'], [-660, 2820, 'village'], [420, 3180, 'village'],
+          [-420, 3420, 'village'], [780, 3660, 'village'], [-180, 4260, 'village'], [-180, 4620, 'village'],
+          [540, 5040, 'village'], [-900, 5340, 'fuel'], [180, 5760, 'forest'], [-660, 6180, 'village'],
+          [1020, 6480, 'village'], [-1380, 4140, 'village'], [1620, 4980, 'fuel'], [-2100, 5580, 'village'],
         ],
       },
     ];
@@ -660,9 +701,9 @@ export function createFireSystem(
           sk,
           sx + (rand() - 0.5) * 40,
           sz + (rand() - 0.5) * 40,
-          sk === 'forest' ? 28 : 13,
-          sk === 'fuel' ? 14 : 10,
-          sk === 'forest' ? 380 : 520,
+          sk === 'forest' ? 28 : 14,
+          sk === 'fuel' ? 14 : 11,
+          sk === 'forest' ? 380 : 540,
           sk === 'forest' ? 4.2 : 5.4,
           sk === 'fuel' ? 1.5 : 1.9,
           20 + rand() * 32,
@@ -730,7 +771,7 @@ export function createFireSystem(
     fixedRegion?: FireRegionId;
   }> = isCity
     ? [
-        { cx: 0, cz: 0, rMin: 4950, rMax: 12200, count: 32, zoneRad: 110 },
+        { cx: 0, cz: 0, rMin: 7950, rMax: 15500, count: 44, zoneRad: 125 },
         { cx: SITES.co_starkville.x, cz: SITES.co_starkville.z, rMin: 150, rMax: 900, count: 10, zoneRad: 52, fixedRegion: 'co_starkville' },
         { cx: SITES.co_salida.x, cz: SITES.co_salida.z, rMin: 150, rMax: 900, count: 10, zoneRad: 52, fixedRegion: 'co_salida' },
         { cx: SITES.co_silverton.x, cz: SITES.co_silverton.z, rMin: 150, rMax: 900, count: 10, zoneRad: 52, fixedRegion: 'co_silverton' },
@@ -765,7 +806,7 @@ export function createFireSystem(
       const rad = spec.rMin + Math.sqrt(rand()) * (spec.rMax - spec.rMin);
       const x = spec.cx + Math.cos(ang) * rad;
       const z = spec.cz + Math.sin(ang) * rad;
-      if (isCity && Math.abs(x) < 4800 && Math.abs(z) < 4800) continue;
+      if (isCity && Math.abs(x) < 7800 && Math.abs(z) < 7800) continue;
       if (getRoadMask(x, z) > 0.2 || getHighwayMask(x, z) > 0.2) continue;
       if (isValley && getRiverMask(x, z, mapId) > 0.06) continue;
       let blocked = false;
@@ -809,14 +850,16 @@ export function createFireSystem(
     { id: 'ranch', label: 'MCDONALD RANCH', x: SITES.ranch.x, y: getTerrainHeight(SITES.ranch.x, SITES.ranch.z, mapId), z: SITES.ranch.z, stormRadius: 90, plumeHeightM: 320, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
     { id: 'weststop', label: 'WEST STOP', x: SITES.weststop.x, y: getTerrainHeight(SITES.weststop.x, SITES.weststop.z, mapId), z: SITES.weststop.z, stormRadius: 75, plumeHeightM: 240, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
     { id: 'sawmill', label: 'SAWMILL', x: -325, y: getTerrainHeight(-325, 155, mapId), z: 155, stormRadius: 65, plumeHeightM: 220, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_downtown', label: 'DOWNTOWN CORE', x: 180, y: getTerrainHeight(180, -180, mapId), z: -180, stormRadius: 560, plumeHeightM: 1120, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_park', label: 'CENTRAL PARK', x: 420, y: getTerrainHeight(420, 420, mapId), z: 420, stormRadius: 260, plumeHeightM: 540, isForest: true, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_midtown', label: 'MIDTOWN CORRIDOR', x: 780, y: getTerrainHeight(780, -420, mapId), z: -420, stormRadius: 740, plumeHeightM: 940, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_industrial', label: 'INDUSTRIAL DISTRICT', x: 1380, y: getTerrainHeight(1380, 1320, mapId), z: 1320, stormRadius: 420, plumeHeightM: 980, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_suburbs_e', label: 'EAST SUBURBS', x: 2880, y: getTerrainHeight(2880, 180, mapId), z: 180, stormRadius: 960, plumeHeightM: 760, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_suburbs_w', label: 'WEST SUBURBS', x: -2760, y: getTerrainHeight(-2760, 240, mapId), z: 240, stormRadius: 960, plumeHeightM: 760, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_suburbs_n', label: 'NORTH OAKS', x: 120, y: getTerrainHeight(120, -2880, mapId), z: -2880, stormRadius: 960, plumeHeightM: 760, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
-    { id: 'city_suburbs_s', label: 'SOUTHGATE SUBURBS', x: -120, y: getTerrainHeight(-120, 2880, mapId), z: 2880, stormRadius: 960, plumeHeightM: 760, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_downtown', label: 'DOWNTOWN CORE', x: 180, y: getTerrainHeight(180, -180, mapId), z: -180, stormRadius: 620, plumeHeightM: 1160, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_park', label: 'CENTRAL PARK', x: 420, y: getTerrainHeight(420, 420, mapId), z: 420, stormRadius: 280, plumeHeightM: 560, isForest: true, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_midtown', label: 'MIDTOWN CORRIDOR', x: 780, y: getTerrainHeight(780, -420, mapId), z: -420, stormRadius: 960, plumeHeightM: 980, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_stadium', label: 'METRO STADIUM', x: -840, y: getTerrainHeight(-840, 1080, mapId), z: 1080, stormRadius: 210, plumeHeightM: 560, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_airport', label: 'METRO AIRPORT', x: 3120, y: getTerrainHeight(3120, -2400, mapId), z: -2400, stormRadius: 480, plumeHeightM: 920, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_industrial', label: 'INDUSTRIAL DISTRICT', x: 1480, y: getTerrainHeight(1480, 1420, mapId), z: 1420, stormRadius: 520, plumeHeightM: 1040, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_suburbs_e', label: 'EAST SUBURBS', x: 4320, y: getTerrainHeight(4320, 180, mapId), z: 180, stormRadius: 1720, plumeHeightM: 860, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_suburbs_w', label: 'WEST SUBURBS', x: -4320, y: getTerrainHeight(-4320, 240, mapId), z: 240, stormRadius: 1720, plumeHeightM: 860, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_suburbs_n', label: 'NORTH OAKS', x: 120, y: getTerrainHeight(120, -4320, mapId), z: -4320, stormRadius: 1720, plumeHeightM: 860, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
+    { id: 'city_suburbs_s', label: 'SOUTHGATE SUBURBS', x: -120, y: getTerrainHeight(-120, 4320, mapId), z: 4320, stormRadius: 1720, plumeHeightM: 860, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
     { id: 'co_starkville', label: 'STARKVILLE CO', x: SITES.co_starkville.x, y: getTerrainHeight(SITES.co_starkville.x, SITES.co_starkville.z, mapId), z: SITES.co_starkville.z, stormRadius: 210, plumeHeightM: 720, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
     { id: 'co_salida', label: 'SALIDA CO', x: SITES.co_salida.x, y: getTerrainHeight(SITES.co_salida.x, SITES.co_salida.z, mapId), z: SITES.co_salida.z, stormRadius: 210, plumeHeightM: 760, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },
     { id: 'co_silverton', label: 'SILVERTON CO', x: SITES.co_silverton.x, y: getTerrainHeight(SITES.co_silverton.x, SITES.co_silverton.z, mapId), z: SITES.co_silverton.z, stormRadius: 210, plumeHeightM: 780, isForest: false, zoneIndices: [], fireHeat: 0, firestormHeat: 0, burnChar: 0, smolderGlow: 0, smokePlumeLevel: 0 },

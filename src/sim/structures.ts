@@ -3,12 +3,12 @@ import {
   BURST_HEIGHT_M,
   BlastState,
   MapId,
-  RECORDING_CAMERAS,
   SITES,
   TOWER_HEIGHT_M,
   YIELD_KT,
   clamp,
   getPeakOverpressurePsi,
+  getRecordingCamerasForMap,
   getShockArrivalTime,
   lerp,
   mulberry32,
@@ -1582,8 +1582,8 @@ export function createStructuresSystem(
   // ---- Physical Microvoxel Archival Recording Camera Stations ----
   {
     const camVB = new VoxelBuilder(785);
-    for (const cam of RECORDING_CAMERAS) {
-      if (cam.isAerial) continue;
+    for (const cam of getRecordingCamerasForMap(mapId)) {
+      if (cam.isAerial || cam.trackMode === 'chopper_orbit') continue;
       const resolved = resolveRecordingCamera(cam, mapId);
       const [cx, hOffset, cz] = resolved.pos;
       const gy = getTerrainHeight(cx, cz, mapId) + hOffset;

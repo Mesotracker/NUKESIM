@@ -31,11 +31,15 @@ type AreaId =
   | 'city_plaza'
   | 'city_downtown'
   | 'city_park'
+  | 'city_stadium'
   | 'city_midtown'
+  | 'city_industrial'
   | 'city_bridge'
+  | 'city_airport'
   | 'city_suburbs_e'
   | 'city_suburbs_w'
   | 'city_suburbs_n'
+  | 'city_suburbs_s'
   | 'highway4k'
   | 'co_starkville'
   | 'co_salida'
@@ -70,6 +74,7 @@ interface PersonDefinition {
   path: Waypoint[];
   speed: number;
   phase: number;
+  elevationM?: number;
   maps?: MapId[];
 }
 
@@ -110,6 +115,10 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'east-shopper', name: 'East Avenue resident', site: 'Engle Junction', area: 'town', coat: 0x6f595f, hat: 'none', path: [[44, 6.2], [72, 6.2]], speed: 0.91, phase: 0.77, maps: ['desert', 'river_valley'] },
   { id: 'freight-clerk', name: 'Freight shed clerk', site: 'Engle Junction', area: 'town', coat: 0x576158, hat: 'cap', path: [[18, -32.5], [38, -32.5]], speed: 0.98, phase: 0.44, maps: ['desert', 'river_valley'] },
   { id: 'west-neighbor', name: 'West Avenue neighbor', site: 'Engle Junction', area: 'town', coat: 0x7c6a58, hat: 'fedora', path: [[-66, -4.5], [-66, 12.0]], speed: 0.87, phase: 0.21, maps: ['desert', 'river_valley'] },
+  { id: 'hotel-balcony-guest', name: 'Hotel balcony guest', site: 'Engle Hotel Balcony', area: 'town', coat: 0x584c46, hat: 'fedora', path: [[-27, 13.5], [-17, 13.5]], speed: 0.76, phase: 0.38, elevationM: 5.42, maps: ['desert', 'river_valley'] },
+  { id: 'store-porch-keeper', name: 'General store porch', site: 'Engle General Store', area: 'town', coat: 0x866c52, hat: 'wide', path: [[-54, 12.4], [-42, 12.4]], speed: 0.72, phase: 0.61, elevationM: 0.3, maps: ['desert', 'river_valley'] },
+  { id: 'townhall-steps-guard', name: 'Town Hall steps', site: 'Engle Town Hall', area: 'town', coat: 0x424a54, hat: 'cap', path: [[-26, 31.65], [-14, 31.65]], speed: 0.78, phase: 0.17, elevationM: 0.3, maps: ['desert', 'river_valley'] },
+  { id: 'gas-canopy-tech', name: 'Station roof mechanic', site: 'Engle Service Station', area: 'town', coat: 0x556050, hat: 'cap', path: [[45.5, 11.5], [54.5, 11.5]], speed: 0.74, phase: 0.49, elevationM: 4.13, maps: ['desert', 'river_valley'] },
 
   { id: 'ranch-caretaker', name: 'Ranch caretaker', site: 'McDonald Ranch', area: 'ranch', coat: 0x7f684c, hat: 'wide', path: [[-8, 11], [-2, 11]], speed: 0.79, phase: 0.28, maps: ['desert', 'river_valley'] },
   { id: 'ranch-scientist', name: 'Ranch scientist', site: 'McDonald Ranch', area: 'ranch', coat: 0x6d6b5f, hat: 'fedora', path: [[-4, 15], [7, 15]], speed: 0.96, phase: 0.55, maps: ['desert', 'river_valley'] },
@@ -117,6 +126,7 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'ranch-mechanic', name: 'Motor-pool driver', site: 'McDonald Ranch', area: 'ranch', coat: 0x51594a, hat: 'cap', path: [[16, -9], [28, -9]], speed: 1.12, phase: 0.72, maps: ['desert', 'river_valley'] },
   { id: 'ranch-hand', name: 'Ranch hand', site: 'McDonald Ranch', area: 'ranch', coat: 0x876a4a, hat: 'wide', path: [[-18, 12], [-18, -6]], speed: 0.92, phase: 0.41, maps: ['desert', 'river_valley'] },
   { id: 'ranch-cook', name: 'Field cook', site: 'McDonald Ranch', area: 'ranch', coat: 0x8f8574, hat: 'none', path: [[-10, -14], [4, -14]], speed: 0.85, phase: 0.68, maps: ['desert', 'river_valley'] },
+  { id: 'ranch-porch-physicist', name: 'Ranch porch physicist', site: 'McDonald Ranch House', area: 'ranch', coat: 0x6b675b, hat: 'fedora', path: [[-4.8, 6.8], [4.8, 6.8]], speed: 0.74, phase: 0.34, elevationM: 0.35, maps: ['desert', 'river_valley'] },
 
   { id: 's10-radio', name: 'Radio technician', site: 'South-10000 Camp', area: 's10000', coat: 0x4e5c49, hat: 'cap', path: [[-18, 13], [-29, 13]], speed: 0.95, phase: 0.41 },
   { id: 's10-guard', name: 'Camp guard', site: 'South-10000 Camp', area: 's10000', coat: 0x46533d, hat: 'helmet', path: [[16, 10], [28, 10]], speed: 0.84, phase: 0.18 },
@@ -127,6 +137,7 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 's10-photographer', name: 'Camera technician', site: 'South-10000 Camp', area: 's10000', coat: 0x565d63, hat: 'fedora', path: [[6, -12], [22, -12]], speed: 0.88, phase: 0.49 },
   { id: 's10-meteorologist', name: 'Weather observer', site: 'South-10000 Camp', area: 's10000', coat: 0x626558, hat: 'fedora', path: [[-22, -14], [-8, -14]], speed: 0.93, phase: 0.77 },
   { id: 's10-driver', name: 'Convoy driver', site: 'South-10000 Camp', area: 's10000', coat: 0x4d5742, hat: 'cap', path: [[22, 24], [36, 24]], speed: 1.05, phase: 0.21 },
+  { id: 's10-bunker-rooftop', name: 'Bunker roof spotter', site: 'S-10000 Bunker Roof', area: 's10000', coat: 0x58624c, hat: 'helmet', path: [[-6.5, -4.8], [6.5, -4.8]], speed: 0.81, phase: 0.46, elevationM: 4.56 },
 
   { id: 'relay-operator', name: 'Relay operator', site: 'Relay Camp', area: 'relay', coat: 0x4c5848, hat: 'cap', path: [[-8, 9], [5, 9]], speed: 0.88, phase: 0.18, maps: ['desert', 'river_valley'] },
   { id: 'relay-sentry', name: 'Relay camp sentry', site: 'Relay Camp', area: 'relay', coat: 0x525d45, hat: 'helmet', path: [[-10, 16], [8, 16]], speed: 0.86, phase: 0.61, maps: ['desert', 'river_valley'] },
@@ -142,6 +153,7 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'sheds-technician', name: 'Field technician', site: 'Test Sheds', area: 'sheds', coat: 0x6b665b, hat: 'fedora', path: [[27, 2], [35, 2]], speed: 1.02, phase: 0.58, maps: ['desert', 'river_valley'] },
   { id: 'sheds-engineer', name: 'Blast engineer', site: 'Test Sheds', area: 'sheds', coat: 0x555c4e, hat: 'helmet', path: [[-20, -10], [-6, -10]], speed: 0.94, phase: 0.16, maps: ['desert', 'river_valley'] },
   { id: 'sheds-surveyor', name: 'Gauge surveyor', site: 'Test Sheds', area: 'sheds', coat: 0x756651, hat: 'wide', path: [[14, 8], [26, 8]], speed: 0.88, phase: 0.79, maps: ['desert', 'river_valley'] },
+  { id: 'sheds-tower-lookout', name: 'Tower roof observer', site: 'Sheds Obs Tower', area: 'sheds', coat: 0x545d66, hat: 'helmet', path: [[20.8, -14.5], [23.2, -14.5]], speed: 0.65, phase: 0.42, elevationM: 11.69, maps: ['desert', 'river_valley'] },
 
   { id: 'east-sentry', name: 'East outpost sentry', site: 'East-1600 Outpost', area: 'east', coat: 0x566147, hat: 'helmet', path: [[-8, 7], [8, 7]], speed: 0.9, phase: 0.22, maps: ['desert', 'river_valley'] },
   { id: 'east-observer', name: 'East range observer', site: 'East-1600 Outpost', area: 'east', coat: 0x655f51, hat: 'fedora', path: [[-12, -8], [6, -8]], speed: 0.95, phase: 0.62, maps: ['desert', 'river_valley'] },
@@ -182,6 +194,8 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'st-walker', name: 'Main St pedestrian', site: 'Starkville CO', area: 'co_starkville', coat: 0x6f5a4a, hat: 'fedora', path: [[-38, 2.5], [52, 2.5]], speed: 1.24, phase: 0.17 },
   { id: 'st-neighbor-n', name: 'North block resident', site: 'Starkville CO', area: 'co_starkville', coat: 0x616c5c, hat: 'none', path: [[-48, 30.0], [28, 30.0]], speed: 0.90, phase: 0.72 },
   { id: 'st-depot', name: 'Rail depot agent', site: 'Starkville CO', area: 'co_starkville', coat: 0x555b66, hat: 'cap', path: [[-44, -31.5], [22, -31.5]], speed: 1.08, phase: 0.42 },
+  { id: 'st-porch-guest', name: 'Hotel porch patron', site: 'Starkville Hotel', area: 'co_starkville', coat: 0x765e4b, hat: 'wide', path: [[-18, 11.9], [-6, 11.9]], speed: 0.75, phase: 0.29, elevationM: 0.3 },
+  { id: 'st-canopy-tech', name: 'Service roof mechanic', site: 'Starkville Station', area: 'co_starkville', coat: 0x525e4f, hat: 'cap', path: [[51, 9.2], [61, 9.2]], speed: 0.74, phase: 0.56, elevationM: 4.26 },
 
   // Salida, CO (28 km)
   { id: 'sa-merchant', name: 'Hardware owner', site: 'Salida CO', area: 'co_salida', coat: 0x765c45, hat: 'wide', path: [[-54, 9.5], [-26, 9.5]], speed: 0.91, phase: 0.29 },
@@ -193,6 +207,8 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'sa-courier', name: 'Salida postman', site: 'Salida CO', area: 'co_salida', coat: 0x4d5b6c, hat: 'cap', path: [[-38, -2.5], [52, -2.5]], speed: 1.28, phase: 0.19 },
   { id: 'sa-resident-n', name: 'Hillside resident', site: 'Salida CO', area: 'co_salida', coat: 0x6e6454, hat: 'wide', path: [[-48, 30.0], [28, 30.0]], speed: 0.92, phase: 0.63 },
   { id: 'sa-yardman', name: 'Freight yardman', site: 'Salida CO', area: 'co_salida', coat: 0x57614c, hat: 'cap', path: [[-44, -31.5], [22, -31.5]], speed: 0.99, phase: 0.36 },
+  { id: 'sa-courthouse-steps', name: 'Courthouse steps guard', site: 'Salida Courthouse', area: 'co_salida', coat: 0x48505a, hat: 'fedora', path: [[15, 12.65], [29, 12.65]], speed: 0.77, phase: 0.44, elevationM: 0.3 },
+  { id: 'sa-canopy-lookout', name: 'Diner roof lookout', site: 'Salida Station', area: 'co_salida', coat: 0x5f554b, hat: 'cap', path: [[51, 9.2], [61, 9.2]], speed: 0.72, phase: 0.71, elevationM: 4.26 },
 
   // Silverton, CO (54 km)
   { id: 'si-grocer', name: 'Alpine grocer', site: 'Silverton CO', area: 'co_silverton', coat: 0x7c6047, hat: 'wide', path: [[-54, 9.5], [-26, 9.5]], speed: 0.90, phase: 0.21 },
@@ -203,6 +219,7 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'si-ore', name: 'Ore hauler', site: 'Silverton CO', area: 'co_silverton', coat: 0x6c533c, hat: 'cap', path: [[40, -11.5], [68, -11.5]], speed: 1.03, phase: 0.32 },
   { id: 'si-walker', name: 'Silverton pedestrian', site: 'Silverton CO', area: 'co_silverton', coat: 0x636b59, hat: 'wide', path: [[-38, 2.5], [52, 2.5]], speed: 1.18, phase: 0.87 },
   { id: 'si-neighbor', name: 'Southside neighbor', site: 'Silverton CO', area: 'co_silverton', coat: 0x7b6d5b, hat: 'fedora', path: [[-44, -31.5], [22, -31.5]], speed: 0.93, phase: 0.44 },
+  { id: 'si-bank-porch', name: 'Bank porch watchman', site: 'Silverton Bank', area: 'co_silverton', coat: 0x46525e, hat: 'fedora', path: [[46.5, 34.15], [57.5, 34.15]], speed: 0.74, phase: 0.35, elevationM: 0.3 },
 
   // Trinidad, CO (86 km)
   { id: 'tr-merchant', name: 'Trinidad merchant', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x755b44, hat: 'fedora', path: [[-54, 9.5], [-26, 9.5]], speed: 0.91, phase: 0.31 },
@@ -213,6 +230,7 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'tr-tipple', name: 'Tipple operator', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x554f48, hat: 'cap', path: [[40, -11.5], [68, -11.5]], speed: 1.02, phase: 0.24 },
   { id: 'tr-commuter', name: 'Early commuter', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x67655a, hat: 'fedora', path: [[-38, -2.5], [52, -2.5]], speed: 1.22, phase: 0.45 },
   { id: 'tr-resident', name: 'Trinidad resident', site: 'Trinidad CO', area: 'co_trinidad', coat: 0x796b59, hat: 'none', path: [[-48, 30.0], [28, 30.0]], speed: 0.92, phase: 0.88 },
+  { id: 'tr-hotel-porch', name: 'Hotel porch patron', site: 'Trinidad Hotel', area: 'co_trinidad', coat: 0x6b5848, hat: 'fedora', path: [[-18, 11.9], [-6, 11.9]], speed: 0.76, phase: 0.51, elevationM: 0.3 },
 
   // Metropolis & City Suburbs (only spawned on 'city' map)
   { id: 'city-newsstand', name: 'Plaza newsstand vendor', site: 'Civic Plaza', area: 'city_plaza', coat: 0x6e5b48, hat: 'cap', path: [[-56, 56], [56, 56]], speed: 0.94, phase: 0.14, maps: ['city'] },
@@ -220,20 +238,41 @@ const DEFINITIONS: PersonDefinition[] = [
   { id: 'city-commuter-w', name: 'Early subway commuter', site: 'Civic Plaza', area: 'city_plaza', coat: 0x4c525a, hat: 'fedora', path: [[-66, -56], [42, -56]], speed: 1.24, phase: 0.28, maps: ['city'] },
   { id: 'city-courier', name: 'Downtown bike courier', site: 'Downtown Core', area: 'city_downtown', coat: 0x824c38, hat: 'cap', path: [[-52, -52], [-52, 52]], speed: 1.38, phase: 0.19, maps: ['city'] },
   { id: 'city-banker', name: 'Financial executive', site: 'Downtown Core', area: 'city_downtown', coat: 0x353b44, hat: 'fedora', path: [[-50, 52], [48, 52]], speed: 1.12, phase: 0.64, maps: ['city'] },
-  { id: 'city-clerk', name: 'City Hall clerk', site: 'Downtown Core', area: 'city_downtown', coat: 0x5c616a, hat: 'none', path: [[-48, -50], [48, -50]], speed: 0.96, phase: 0.41, maps: ['city'] },
+  { id: 'city-clerk', name: 'City Hall steps official', site: 'City Hall', area: 'city_downtown', coat: 0x5c616a, hat: 'fedora', path: [[-568, -16], [-568, 16]], speed: 0.92, phase: 0.41, elevationM: 5.0, maps: ['city'] },
+  { id: 'city-skydeck-sightseer', name: 'Skydeck sightseer', site: 'Commerce Skydeck 146m', area: 'city_downtown', coat: 0x495666, hat: 'fedora', path: [[108, -11], [132, -11]], speed: 0.84, phase: 0.22, elevationM: 146.0, maps: ['city'] },
+  { id: 'city-skydeck-photog', name: 'Rooftop photographer', site: 'Commerce Skydeck 146m', area: 'city_downtown', coat: 0x745f4b, hat: 'cap', path: [[110, 11], [130, 11]], speed: 0.78, phase: 0.73, elevationM: 146.0, maps: ['city'] },
+  { id: 'city-rail-conductor', name: 'Grand Terminal conductor', site: 'Grand Rail Terminal', area: 'city_downtown', coat: 0x2f3b4c, hat: 'cap', path: [[-262, -91], [-218, -91]], speed: 0.98, phase: 0.35, elevationM: 0.4, maps: ['city'] },
+  { id: 'city-hospital-medic', name: 'Helipad flight medic', site: 'Metro General Hospital', area: 'city_downtown', coat: 0x8f8a7c, hat: 'helmet', path: [[-1106, -605], [-1094, -595]], speed: 0.86, phase: 0.44, elevationM: 37.0, maps: ['city'] },
+  { id: 'city-hospital-nurse', name: 'Hospital entrance nurse', site: 'Metro General Hospital', area: 'city_downtown', coat: 0xa49e92, hat: 'none', path: [[-1098, -574], [-1062, -574]], speed: 0.95, phase: 0.18, maps: ['city'] },
+  { id: 'city-univ-prof', name: 'Physics professor', site: 'State University Quad', area: 'city_downtown', coat: 0x5c5145, hat: 'fedora', path: [[-1342, -826], [-1298, -826]], speed: 0.88, phase: 0.52, maps: ['city'] },
+  { id: 'city-univ-student', name: 'Graduate student', site: 'State University Quad', area: 'city_downtown', coat: 0x4b5f4f, hat: 'none', path: [[-1328, -856], [-1312, -812]], speed: 1.06, phase: 0.79, maps: ['city'] },
   { id: 'city-jogger', name: 'Morning park jogger', site: 'Central Park', area: 'city_park', coat: 0x6c7d63, hat: 'none', path: [[-68, -68], [68, -68]], speed: 1.65, phase: 0.22, maps: ['city'] },
   { id: 'city-groundskeeper', name: 'Park groundskeeper', site: 'Central Park', area: 'city_park', coat: 0x4e6046, hat: 'wide', path: [[-60, 42], [58, 42]], speed: 0.88, phase: 0.71, maps: ['city'] },
   { id: 'city-dogwalker', name: 'Early dog walker', site: 'Central Park', area: 'city_park', coat: 0x7b6553, hat: 'fedora', path: [[64, -48], [64, 56]], speed: 0.95, phase: 0.37, maps: ['city'] },
+  { id: 'city-stadium-broadcaster', name: 'Press box broadcaster', site: 'Metro Stadium', area: 'city_stadium', coat: 0x48525e, hat: 'fedora', path: [[78, -98], [78, -68]], speed: 0.82, phase: 0.28, elevationM: 35.8, maps: ['city'] },
+  { id: 'city-stadium-camop', name: 'Stadium camera operator', site: 'Metro Stadium', area: 'city_stadium', coat: 0x5c646d, hat: 'cap', path: [[88, -98], [88, -68]], speed: 0.78, phase: 0.65, elevationM: 35.8, maps: ['city'] },
+  { id: 'city-stadium-player', name: 'Early field player', site: 'Metro Stadium', area: 'city_stadium', coat: 0x8d4438, hat: 'cap', path: [[-24, -36], [24, 36]], speed: 1.48, phase: 0.14, maps: ['city'] },
+  { id: 'city-stadium-keeper', name: 'Field groundskeeper', site: 'Metro Stadium', area: 'city_stadium', coat: 0x4e6246, hat: 'wide', path: [[26, -32], [26, 32]], speed: 0.92, phase: 0.51, maps: ['city'] },
   { id: 'city-midtown-shopper', name: 'Midtown baker', site: 'Midtown Blvd', area: 'city_midtown', coat: 0x938b7d, hat: 'cap', path: [[-54, 52], [52, 52]], speed: 0.98, phase: 0.16, maps: ['city'] },
   { id: 'city-midtown-worker', name: 'Transit inspector', site: 'Midtown Blvd', area: 'city_midtown', coat: 0x3f4c5c, hat: 'cap', path: [[-54, -52], [46, -52]], speed: 1.08, phase: 0.59, maps: ['city'] },
+  { id: 'city-ind-engineer', name: 'Power plant roof engineer', site: 'Refinery District', area: 'city_industrial', coat: 0x56606a, hat: 'helmet', path: [[-202, -44], [-158, -44]], speed: 0.85, phase: 0.33, elevationM: 24.0, maps: ['city'] },
+  { id: 'city-ind-foreman', name: 'Refinery shift foreman', site: 'Refinery District', area: 'city_industrial', coat: 0x765c42, hat: 'helmet', path: [[-84, -24], [-36, 12]], speed: 0.96, phase: 0.62, maps: ['city'] },
+  { id: 'city-ind-operator', name: 'Tank farm operator', site: 'Refinery District', area: 'city_industrial', coat: 0x4c5848, hat: 'cap', path: [[-24, -48], [28, -48]], speed: 0.92, phase: 0.19, maps: ['city'] },
   { id: 'city-bridge-keeper', name: 'Metro bridge watch', site: 'Metro Bridge', area: 'city_bridge', coat: 0x4b5848, hat: 'helmet', path: [[-56, 7.5], [56, 7.5]], speed: 1.02, phase: 0.33, maps: ['city'] },
   { id: 'city-bridge-walker', name: 'Bridge commuter', site: 'Metro Bridge', area: 'city_bridge', coat: 0x6c594a, hat: 'fedora', path: [[-48, -7.5], [48, -7.5]], speed: 1.15, phase: 0.77, maps: ['city'] },
+  { id: 'city-air-dispatcher', name: 'Terminal roof spotter', site: 'Metro Airport', area: 'city_airport', coat: 0x435160, hat: 'cap', path: [[-104, -55], [-76, 55]], speed: 0.86, phase: 0.24, elevationM: 16.5, maps: ['city'] },
+  { id: 'city-air-spotter', name: 'Ramp safety officer', site: 'Metro Airport', area: 'city_airport', coat: 0x825838, hat: 'helmet', path: [[-78, 52], [-102, -52]], speed: 0.91, phase: 0.68, elevationM: 16.5, maps: ['city'] },
+  { id: 'city-air-marshaller', name: 'Tarmac marshaller', site: 'Metro Airport', area: 'city_airport', coat: 0x9b7c3e, hat: 'helmet', path: [[-46, -42], [-46, 42]], speed: 1.04, phase: 0.41, maps: ['city'] },
+  { id: 'city-air-mechanic', name: 'Flight line mechanic', site: 'Metro Airport', area: 'city_airport', coat: 0x525d66, hat: 'cap', path: [[-28, -58], [18, -58]], speed: 0.96, phase: 0.82, maps: ['city'] },
   { id: 'suburb-e-mailman', name: 'Eastview mail carrier', site: 'East Suburbs', area: 'city_suburbs_e', coat: 0x48586b, hat: 'cap', path: [[-52, 48], [52, 48]], speed: 1.12, phase: 0.25, maps: ['city'] },
   { id: 'suburb-e-resident', name: 'Eastview homeowner', site: 'East Suburbs', area: 'city_suburbs_e', coat: 0x7c6958, hat: 'none', path: [[-48, -48], [48, -48]], speed: 0.89, phase: 0.68, maps: ['city'] },
+  { id: 'suburb-e-roofer', name: 'High school roof tech', site: 'East Suburbs', area: 'city_suburbs_e', coat: 0x6b5642, hat: 'cap', path: [[-22, 110], [22, 110]], speed: 0.82, phase: 0.46, elevationM: 12.6, maps: ['city'] },
   { id: 'suburb-w-neighbor', name: 'Westpark neighbor', site: 'West Suburbs', area: 'city_suburbs_w', coat: 0x6a725e, hat: 'wide', path: [[-52, 48], [52, 48]], speed: 0.92, phase: 0.44, maps: ['city'] },
   { id: 'suburb-w-paperboy', name: 'Westpark paperboy', site: 'West Suburbs', area: 'city_suburbs_w', coat: 0x7c5742, hat: 'cap', path: [[-48, -48], [48, -48]], speed: 1.26, phase: 0.81, maps: ['city'] },
   { id: 'suburb-n-teacher', name: 'North Oaks teacher', site: 'North Oaks', area: 'city_suburbs_n', coat: 0x745d56, hat: 'fedora', path: [[-52, 48], [52, 48]], speed: 0.93, phase: 0.18, maps: ['city'] },
   { id: 'suburb-n-gardener', name: 'North Oaks gardener', site: 'North Oaks', area: 'city_suburbs_n', coat: 0x56644c, hat: 'wide', path: [[-48, -48], [48, -48]], speed: 0.86, phase: 0.57, maps: ['city'] },
+  { id: 'suburb-s-shopper', name: 'Southgate plaza patron', site: 'Southgate Suburbs', area: 'city_suburbs_s', coat: 0x765e54, hat: 'fedora', path: [[-24, -46], [24, -46]], speed: 0.95, phase: 0.32, maps: ['city'] },
+  { id: 'suburb-s-roofer', name: 'Plaza roof technician', site: 'Southgate Suburbs', area: 'city_suburbs_s', coat: 0x58626b, hat: 'cap', path: [[-20, -60], [20, -60]], speed: 0.81, phase: 0.69, elevationM: 7.2, maps: ['city'] },
 ];
 
 export const PEOPLE_CATALOG = DEFINITIONS.map(({ id, name, site, maps }) => ({ id, name, site, maps }));
@@ -256,13 +295,17 @@ const AREA_CENTERS: Record<AreaId, { x: number; z: number; yaw: number; radius: 
   w10000: { x: SITES.w10000.x, z: SITES.w10000.z, yaw: 0, radius: 60, pad: 0.14 },
   n10000: { x: SITES.n10000.x, z: SITES.n10000.z, yaw: 0, radius: 60, pad: 0.14 },
   city_plaza: { x: CITY_SITES.plaza.x, z: CITY_SITES.plaza.z, yaw: 0, radius: 140, pad: 0.12 },
-  city_downtown: { x: CITY_SITES.downtown.x, z: CITY_SITES.downtown.z, yaw: 0, radius: 140, pad: 0.12 },
+  city_downtown: { x: CITY_SITES.downtown.x, z: CITY_SITES.downtown.z, yaw: 0, radius: 1620, pad: 0.12 },
   city_park: { x: CITY_SITES.park.x, z: CITY_SITES.park.z, yaw: 0, radius: 165, pad: 0.12 },
+  city_stadium: { x: CITY_SITES.stadium.x, z: CITY_SITES.stadium.z, yaw: 0, radius: 150, pad: 0.12 },
   city_midtown: { x: CITY_SITES.midtown.x, z: CITY_SITES.midtown.z, yaw: 0, radius: 145, pad: 0.12 },
+  city_industrial: { x: CITY_SITES.industrial.x, z: CITY_SITES.industrial.z, yaw: 0, radius: 260, pad: 0.12 },
   city_bridge: { x: CITY_SITES.bridge.x, z: CITY_SITES.bridge.z, yaw: 0, radius: 110, pad: 1.5 },
-  city_suburbs_e: { x: CITY_SITES.suburbsE.x, z: CITY_SITES.suburbsE.z, yaw: 0, radius: 160, pad: 0.12 },
-  city_suburbs_w: { x: CITY_SITES.suburbsW.x, z: CITY_SITES.suburbsW.z, yaw: 0, radius: 160, pad: 0.12 },
-  city_suburbs_n: { x: CITY_SITES.suburbsN.x, z: CITY_SITES.suburbsN.z, yaw: 0, radius: 160, pad: 0.12 },
+  city_airport: { x: CITY_SITES.airport.x, z: CITY_SITES.airport.z, yaw: 0, radius: 300, pad: 0.12 },
+  city_suburbs_e: { x: CITY_SITES.suburbsE.x, z: CITY_SITES.suburbsE.z, yaw: 0, radius: 220, pad: 0.12 },
+  city_suburbs_w: { x: CITY_SITES.suburbsW.x, z: CITY_SITES.suburbsW.z, yaw: 0, radius: 220, pad: 0.12 },
+  city_suburbs_n: { x: CITY_SITES.suburbsN.x, z: CITY_SITES.suburbsN.z, yaw: 0, radius: 220, pad: 0.12 },
+  city_suburbs_s: { x: CITY_SITES.suburbsS.x, z: CITY_SITES.suburbsS.z, yaw: 0, radius: 220, pad: 0.12 },
   highway4k: { x: SITES.highway4k.x, z: SITES.highway4k.z, yaw: 0, radius: 96, pad: 0.12 },
   co_starkville: { x: SITES.co_starkville.x, z: SITES.co_starkville.z, yaw: 0, radius: 138, pad: 0.16 },
   co_salida: { x: SITES.co_salida.x, z: SITES.co_salida.z, yaw: 0, radius: 138, pad: 0.16 },
@@ -423,6 +466,7 @@ interface Agent {
   status: PersonStatus;
   cause: string | null;
   charLevel: number;
+  walkBounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
 
 export interface PeopleSystem {
@@ -499,6 +543,21 @@ export function createPeopleSystem(mapId: MapId = 'desert', initialYieldKt = YIE
     if (path.length === 2) path.push(path[0].clone());
     let length = 0;
     for (let j = 0; j < path.length; j++) length += path[j].distanceTo(path[(j + 1) % path.length]);
+
+    let walkBounds: Agent['walkBounds'];
+    if ((def.elevationM ?? 0) > 1.0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const wp of path) {
+        if (wp.x < minX) minX = wp.x;
+        if (wp.x > maxX) maxX = wp.x;
+        if (wp.y < minZ) minZ = wp.y;
+        if (wp.y > maxZ) maxZ = wp.y;
+      }
+      walkBounds = { minX: minX - 1.1, maxX: maxX + 1.1, minZ: minZ - 1.1, maxZ: maxZ + 1.1 };
+    }
 
     const root = new THREE.Group();
     root.name = `Person:${def.id}`;
@@ -597,6 +656,7 @@ export function createPeopleSystem(mapId: MapId = 'desert', initialYieldKt = YIE
       status: 'alive',
       cause: null,
       charLevel: 0,
+      walkBounds,
     };
     agents.push(agent);
     byId.set(def.id, agent);
@@ -719,7 +779,8 @@ export function createPeopleSystem(mapId: MapId = 'desert', initialYieldKt = YIE
 
       const wx = baseX + throwX;
       const wz = baseZ + throwZ;
-      const wy = getTerrainHeight(wx, wz, mapId) + AREA_CENTERS[a.def.area].pad + arcY;
+      const elev = a.def.elevationM ?? 0;
+      const wy = getTerrainHeight(wx, wz, mapId) + AREA_CENTERS[a.def.area].pad + elev + arcY;
       a.root.position.set(wx, wy, wz);
       a.root.visible = !a.manual && status !== 'vaporized';
       a.eyeHeight = lerp(1.68, 0.34, fallProg);
@@ -802,9 +863,14 @@ export function createPeopleSystem(mapId: MapId = 'desert', initialYieldKt = YIE
     a.manualWalking = walking;
     const nx = a.root.position.x + dx * moveScale;
     const nz = a.root.position.z + dz * moveScale;
-    // Axis-by-axis collision lets the player naturally slide along building walls.
-    if (canWalk(a.def.area, nx, a.root.position.z)) a.root.position.x = nx;
-    if (canWalk(a.def.area, a.root.position.x, nz)) a.root.position.z = nz;
+    if (a.walkBounds) {
+      a.root.position.x = clamp(nx, a.walkBounds.minX, a.walkBounds.maxX);
+      a.root.position.z = clamp(nz, a.walkBounds.minZ, a.walkBounds.maxZ);
+    } else {
+      // Axis-by-axis collision lets the player naturally slide along building walls.
+      if (canWalk(a.def.area, nx, a.root.position.z)) a.root.position.x = nx;
+      if (canWalk(a.def.area, a.root.position.x, nz)) a.root.position.z = nz;
+    }
   };
 
   const getEye = (id: string, out: THREE.Vector3): THREE.Vector3 | null => {

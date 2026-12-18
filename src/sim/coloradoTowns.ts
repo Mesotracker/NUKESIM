@@ -60,6 +60,12 @@ const CO_TOWN_FRAG = /* glsl */ `
     return fract((p.x + p.y) * p.z);
   }
 
+  float hash21(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+  }
+
   void main() {
     float ablateGlow = 0.0;
     if (uAblateRadius > 0.5) {
@@ -71,6 +77,36 @@ const CO_TOWN_FRAG = /* glsl */ `
 
     vec3 N = normalize(vNormal);
     vec3 albedo = vColor;
+
+    // Procedural masonry, stone ashlar, clapboard siding & roof shingle texture detail
+    float texFade = 1.0 - smoothstep(160.0, 2400.0, vDist);
+    if (texFade > 0.02) {
+      float isRoof = step(0.65, abs(N.y));
+      if (isRoof < 0.5) {
+        float wallU = abs(N.x) > 0.55 ? vWorldPos.z : vWorldPos.x;
+        float wallV = vWorldPos.y;
+        float isBrick = step(vColor.b * 1.18, vColor.r) * step(0.36, vColor.r);
+        if (isBrick > 0.5) {
+          float row = floor(wallV * 3.1);
+          float col = floor(wallU * 1.55 + mod(row, 2.0) * 0.5);
+          float mY = 1.0 - smoothstep(0.0, 0.12, abs(fract(wallV * 3.1) - 0.5));
+          float mX = 1.0 - smoothstep(0.0, 0.08, abs(fract(wallU * 1.55 + mod(row, 2.0) * 0.5) - 0.5));
+          float bVar = (hash21(vec2(col, row)) - 0.5) * 0.16;
+          albedo *= (1.0 + bVar * texFade);
+          albedo = mix(albedo, albedo * 0.52 + vec3(0.18, 0.16, 0.14), clamp(mX + mY, 0.0, 1.0) * 0.45 * texFade);
+        } else {
+          float clap = fract(wallV * 2.8);
+          float bevel = smoothstep(0.0, 0.18, clap) * (1.0 - smoothstep(0.84, 1.0, clap) * 0.35);
+          float grain = (hash21(floor(vec2(wallU * 1.2, wallV * 2.8))) - 0.5) * 0.08;
+          albedo *= mix(1.0, (0.86 + 0.20 * bevel + grain), texFade * 0.72);
+        }
+        albedo *= 1.0 - (1.0 - smoothstep(0.0, 1.4, wallV)) * 0.18 * texFade;
+      } else {
+        float rGrain = (hash21(floor(vWorldPos.xz * 2.2)) - 0.5) * 0.14;
+        float shingleLine = 1.0 - smoothstep(0.0, 0.16, abs(fract(vWorldPos.z * 1.9 + vWorldPos.x * 0.25) - 0.5));
+        albedo *= (1.0 + (rGrain - shingleLine * 0.16) * texFade);
+      }
+    }
 
     float rGZ = length(vWorldPos.xz);
     vec3 toGZ = rGZ > 0.1 ? normalize(vec3(-vWorldPos.x, 0.0, -vWorldPos.z)) : vec3(1.0, 0.0, 0.0);
