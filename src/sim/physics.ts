@@ -10,7 +10,7 @@ export const SOUND_SPEED_M_S = 343.5; // ~19°C humid pre-dawn air
 export const TIME_MIN = -10.0;
 export const TIME_MAX = 600.0;
 
-export type MapId = 'desert' | 'river_valley';
+export type MapId = 'desert' | 'river_valley' | 'city';
 
 export interface MapOption {
   id: MapId;
@@ -31,6 +31,12 @@ export const MAP_OPTIONS: MapOption[] = [
     label: 'Timberline River Valley',
     shortLabel: 'VALLEY',
     subtitle: 'Forested Rivers & Bridges',
+  },
+  {
+    id: 'city',
+    label: 'Metropolis & Suburbs',
+    shortLabel: 'CITY',
+    subtitle: 'Downtown Skyline & Suburbs',
   },
 ];
 
@@ -839,24 +845,19 @@ export const SITES = {
   oscura: makeSite('oscura', 'Oscura Mountains', 'OSCURA MTNS', 13200, -1800, 1180),
 } as const;
 
-export const LANDMARK_LIST: SiteCoord[] = [
-  SITES.gz,
-  SITES.jumbo,
-  SITES.sheds,
-  SITES.town,
-  SITES.ranch,
-  SITES.highway4k,
-  SITES.weststop,
-  SITES.northsiding,
-  SITES.s10000,
-  SITES.w10000,
-  SITES.n10000,
-  SITES.co_starkville,
-  SITES.co_salida,
-  SITES.co_silverton,
-  SITES.co_trinidad,
-  SITES.oscura,
-];
+export const CITY_SITES = {
+  plaza: makeSite('city_plaza', 'Grand Civic Plaza', 'CIVIC PLAZA', 0, 0, 38),
+  downtown: makeSite('city_downtown', 'Downtown Financial Core', 'DOWNTOWN', 300, -300, 95),
+  cityHall: makeSite('city_hall', 'City Hall & Capitol Mall', 'CITY HALL', -300, -300, 46),
+  park: makeSite('city_park', 'Emerald Central Park', 'CENTRAL PARK', 420, 420, 18),
+  midtown: makeSite('city_midtown', 'Midtown Commercial Blvd', 'MIDTOWN', 1080, -660, 36),
+  bridge: makeSite('city_bridge', 'Metro River Bridge', 'METRO BRIDGE', -1560, 0, 22),
+  industrial: makeSite('city_industrial', 'East Rail & Power District', 'INDUSTRIAL', 1320, 1320, 42),
+  suburbsE: makeSite('city_suburbs_e', 'Eastview Estates Suburbs', 'EAST SUBURBS', 2820, 180, 16),
+  suburbsW: makeSite('city_suburbs_w', 'Westpark Suburbs', 'WEST SUBURBS', -2700, 420, 16),
+  suburbsN: makeSite('city_suburbs_n', 'North Oaks Suburbs', 'NORTH OAKS', 180, -2820, 16),
+  suburbsS: makeSite('city_suburbs_s', 'Southgate Suburbs', 'SOUTHGATE', -180, 2820, 16),
+} as const;
 
 export type VantageId =
   | 'auto'
@@ -865,6 +866,16 @@ export type VantageId =
   | 'sheds'
   | 'town'
   | 'ranch'
+  | 'valley_bridge'
+  | 'city_plaza'
+  | 'city_downtown'
+  | 'city_park'
+  | 'city_midtown'
+  | 'city_bridge'
+  | 'city_suburbs_e'
+  | 'city_suburbs_w'
+  | 'city_suburbs_n'
+  | 'city_skyline'
   | 's10000'
   | 'aerial'
   | 'highway4k'
@@ -883,6 +894,7 @@ export interface VantagePoint {
   target: [number, number, number];
   isAutoTrack?: boolean;
   siteId?: keyof typeof SITES;
+  maps?: MapId[];
 }
 
 export const VANTAGE_POINTS: VantagePoint[] = [
@@ -905,6 +917,17 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     position: [-72, 11, 114],
     target: [0, 16, 0],
     siteId: 'gz',
+    maps: ['desert', 'river_valley'],
+  },
+  {
+    id: 'city_plaza',
+    key: '2',
+    label: 'Civic Plaza',
+    sublabel: '140 m',
+    fov: 48,
+    position: [-84, 12, 116],
+    target: [0, 22, 0],
+    maps: ['city'],
   },
   {
     id: 'jumbo',
@@ -915,6 +938,17 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     position: [-548, 12, -552],
     target: [-390, 28, -390],
     siteId: 'jumbo',
+    maps: ['desert', 'river_valley'],
+  },
+  {
+    id: 'city_downtown',
+    key: '3',
+    label: 'Downtown',
+    sublabel: '420 m',
+    fov: 50,
+    position: [365, 28, -420],
+    target: [0, 42, 0],
+    maps: ['city'],
   },
   {
     id: 'sheds',
@@ -925,6 +959,17 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     position: [884, 11, 892],
     target: [700, 32, 700],
     siteId: 'sheds',
+    maps: ['desert', 'river_valley'],
+  },
+  {
+    id: 'city_park',
+    key: '4',
+    label: 'Central Park',
+    sublabel: '590 m',
+    fov: 48,
+    position: [520, 18, 520],
+    target: [80, 48, 40],
+    maps: ['city'],
   },
   {
     id: 'town',
@@ -935,6 +980,17 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     position: [1826, 12, -1827],
     target: [1756, 20, -1756],
     siteId: 'town',
+    maps: ['desert', 'river_valley'],
+  },
+  {
+    id: 'city_midtown',
+    key: '5',
+    label: 'Midtown Blvd',
+    sublabel: '1.3 km',
+    fov: 48,
+    position: [1200, 22, -720],
+    target: [120, 58, -80],
+    maps: ['city'],
   },
   {
     id: 'ranch',
@@ -945,6 +1001,67 @@ export const VANTAGE_POINTS: VantagePoint[] = [
     position: [1458, 12, 2936],
     target: [1200, 68, 2400],
     siteId: 'ranch',
+    maps: ['desert', 'river_valley'],
+  },
+  {
+    id: 'valley_bridge',
+    key: 'G',
+    label: 'River Bridge',
+    sublabel: '260 m',
+    fov: 46,
+    position: [-210, 11, 34],
+    target: [-295, 16, 4],
+    maps: ['river_valley'],
+  },
+  {
+    id: 'city_bridge',
+    key: '6',
+    label: 'Metro Bridge',
+    sublabel: '1.6 km',
+    fov: 48,
+    position: [-1635, 16, 44],
+    target: [-350, 55, 0],
+    maps: ['city'],
+  },
+  {
+    id: 'city_suburbs_e',
+    key: 'E',
+    label: 'East Suburbs',
+    sublabel: '2.8 km',
+    fov: 48,
+    position: [2890, 14, 120],
+    target: [1200, 65, 20],
+    maps: ['city'],
+  },
+  {
+    id: 'city_suburbs_w',
+    key: 'W',
+    label: 'West Suburbs',
+    sublabel: '2.7 km',
+    fov: 48,
+    position: [-2780, 14, 480],
+    target: [-800, 65, 80],
+    maps: ['city'],
+  },
+  {
+    id: 'city_suburbs_n',
+    key: 'N',
+    label: 'North Oaks',
+    sublabel: '2.8 km',
+    fov: 48,
+    position: [120, 14, -2900],
+    target: [0, 70, -600],
+    maps: ['city'],
+  },
+  {
+    id: 'city_skyline',
+    key: 'K',
+    label: 'Skyline View',
+    sublabel: '4.2 km',
+    fov: 42,
+    position: [-2950, 290, 2950],
+    target: [0, 75, 0],
+    maps: ['city'],
   },
   {
     id: 'highway4k',
@@ -1017,7 +1134,33 @@ export const VANTAGE_POINTS: VantagePoint[] = [
   },
 ];
 
-export type RecCameraId = 'fastax' | 'jumbo' | 'sheds' | 'town' | 'highway4k' | 's10000' | 'b29';
+export function getVantagePointsForMap(mapId: MapId): VantagePoint[] {
+  return VANTAGE_POINTS.filter((vp) => !vp.maps || vp.maps.includes(mapId));
+}
+
+export type RecCameraId =
+  | 'fastax'
+  | 'jumbo'
+  | 'sheds'
+  | 'town'
+  | 'highway4k'
+  | 's10000'
+  | 'b29'
+  | 'bridge_cam'
+  | 'suburb_e_cam'
+  | 'suburb_w_cam'
+  | 'skyline_n_cam'
+  | 'starkville_cam';
+
+export interface RecordingCameraMapOverride {
+  label?: string;
+  fpsLabel?: string;
+  monochrome?: boolean;
+  fov?: number;
+  armorPsi?: number;
+  pos?: [number, number, number];
+  lookAt?: [number, number, number];
+}
 
 export interface RecordingCameraDef {
   id: RecCameraId;
@@ -1032,6 +1175,7 @@ export interface RecordingCameraDef {
   pos: [number, number, number]; // x, heightAboveGround (or absolute altitude if isAerial), z
   lookAt: [number, number, number];
   isAerial?: boolean;
+  overrides?: Partial<Record<MapId, RecordingCameraMapOverride>>;
 }
 
 export const RECORDING_CAMERAS: RecordingCameraDef[] = [
@@ -1047,6 +1191,12 @@ export const RECORDING_CAMERAS: RecordingCameraDef[] = [
     armorPsi: 220, // Armored quartz slit bunker
     pos: [-52, 2.2, 62.4],
     lookAt: [0, 28, 0],
+    overrides: {
+      city: {
+        label: 'PLAZA FASTAX PIT',
+        pos: [-54, 2.2, 64],
+      },
+    },
   },
   {
     id: 'jumbo',
@@ -1060,6 +1210,14 @@ export const RECORDING_CAMERAS: RecordingCameraDef[] = [
     armorPsi: 140,
     pos: [SITES.jumbo.x + 16.3, 2.2, SITES.jumbo.z - 10.6],
     lookAt: [SITES.jumbo.x, 8.5, SITES.jumbo.z],
+    overrides: {
+      city: {
+        label: 'CIVIC PLAZA EAST',
+        armorPsi: 110,
+        pos: [118, 3.2, -118],
+        lookAt: [0, 32, 0],
+      },
+    },
   },
   {
     id: 'sheds',
@@ -1073,6 +1231,16 @@ export const RECORDING_CAMERAS: RecordingCameraDef[] = [
     armorPsi: 24, // Exposed timber tower
     pos: [SITES.sheds.x + 20.5, 10.6, SITES.sheds.z - 14.5],
     lookAt: [0, 65, 0],
+    overrides: {
+      city: {
+        label: 'TOWER ROOFTOP',
+        fpsLabel: '48 FPS · SKYLINE',
+        fov: 48,
+        armorPsi: 30,
+        pos: [418, 88.0, -310],
+        lookAt: [0, 72, 0],
+      },
+    },
   },
   {
     id: 'town',
@@ -1086,6 +1254,14 @@ export const RECORDING_CAMERAS: RecordingCameraDef[] = [
     armorPsi: 18,
     pos: [SITES.town.x + 16, 4.2, SITES.town.z - 12],
     lookAt: [0, 120, 0],
+    overrides: {
+      city: {
+        label: 'MIDTOWN AVENUE',
+        fpsLabel: '30 FPS · STREET',
+        pos: [1085, 8.5, -240],
+        lookAt: [0, 140, 0],
+      },
+    },
   },
   {
     id: 'highway4k',
@@ -1127,4 +1303,136 @@ export const RECORDING_CAMERAS: RecordingCameraDef[] = [
     lookAt: [0, 450, 0],
     isAerial: true,
   },
+  {
+    id: 'bridge_cam',
+    code: 'CAM-08',
+    label: 'EAST OUTPOST',
+    fpsLabel: '24 FPS · COLOR',
+    resW: 360,
+    resH: 202,
+    monochrome: false,
+    fov: 48,
+    armorPsi: 20,
+    pos: [1588, 5.2, -305],
+    lookAt: [0, 140, 0],
+    overrides: {
+      river_valley: {
+        label: 'WEST RIVER BRIDGE',
+        fpsLabel: '30 FPS · TRUSS',
+        pos: [-222, 5.8, 12],
+        lookAt: [0, 85, 0],
+      },
+      city: {
+        label: 'METRO BRIDGE SPAN',
+        fpsLabel: '30 FPS · CANAL',
+        pos: [-1512, 8.2, 24],
+        lookAt: [0, 115, 0],
+      },
+    },
+  },
+  {
+    id: 'suburb_e_cam',
+    code: 'CAM-09',
+    label: 'MCDONALD RANCH',
+    fpsLabel: '30 FPS · ARCHIVE',
+    resW: 360,
+    resH: 202,
+    monochrome: false,
+    fov: 44,
+    armorPsi: 14,
+    pos: [SITES.ranch.x + 24, 4.5, SITES.ranch.z + 18],
+    lookAt: [0, 180, 0],
+    overrides: {
+      city: {
+        label: 'EASTVIEW SUBURBS',
+        fpsLabel: '30 FPS · STREET',
+        fov: 48,
+        pos: [2840, 5.5, 224],
+        lookAt: [0, 160, 0],
+      },
+    },
+  },
+  {
+    id: 'suburb_w_cam',
+    code: 'CAM-10',
+    label: 'NORTH SIDING',
+    fpsLabel: '24 FPS · RAIL',
+    resW: 320,
+    resH: 180,
+    monochrome: false,
+    fov: 44,
+    armorPsi: 18,
+    pos: [26, 4.8, -4370],
+    lookAt: [0, 210, 0],
+    overrides: {
+      city: {
+        label: 'WESTPARK SUBURBS',
+        fpsLabel: '30 FPS · BLOCK',
+        fov: 48,
+        pos: [-2640, 5.5, 456],
+        lookAt: [0, 160, 0],
+      },
+    },
+  },
+  {
+    id: 'skyline_n_cam',
+    code: 'CAM-11',
+    label: 'N-10000 BUNKER',
+    fpsLabel: '48 FPS · TELE',
+    resW: 384,
+    resH: 216,
+    monochrome: true,
+    fov: 26,
+    armorPsi: 85,
+    pos: [18, 4.6, -9118],
+    lookAt: [0, 380, 0],
+    overrides: {
+      city: {
+        label: 'NORTH OAKS OVERLOOK',
+        fpsLabel: '48 FPS · SKYLINE',
+        fov: 32,
+        armorPsi: 22,
+        monochrome: false,
+        pos: [140, 22.0, -3420],
+        lookAt: [0, 180, 0],
+      },
+    },
+  },
+  {
+    id: 'starkville_cam',
+    code: 'CAM-12',
+    label: 'STARKVILLE 14KM',
+    fpsLabel: '24 FPS · FRONT RANGE',
+    resW: 360,
+    resH: 202,
+    monochrome: false,
+    fov: 36,
+    armorPsi: 14,
+    pos: [SITES.co_starkville.x + 24, 5.8, SITES.co_starkville.z + 42],
+    lookAt: [0, 520, 0],
+  },
 ];
+
+export function resolveRecordingCamera(
+  def: RecordingCameraDef,
+  mapId: MapId
+): {
+  label: string;
+  fpsLabel: string;
+  monochrome: boolean;
+  fov: number;
+  armorPsi: number;
+  pos: [number, number, number];
+  lookAt: [number, number, number];
+} {
+  const ov = def.overrides?.[mapId];
+  return {
+    label: ov?.label ?? def.label,
+    fpsLabel: ov?.fpsLabel ?? def.fpsLabel,
+    monochrome: ov?.monochrome ?? def.monochrome,
+    fov: ov?.fov ?? def.fov,
+    armorPsi: ov?.armorPsi ?? def.armorPsi,
+    pos: ov?.pos ?? def.pos,
+    lookAt: ov?.lookAt ?? def.lookAt,
+  };
+}

@@ -178,6 +178,15 @@ export function createTownSystem(mapId: MapId = 'desert', initialYieldKt = YIELD
   const group = new THREE.Group();
   group.name = 'EngleJunctionTown';
 
+  if (mapId === 'city') {
+    return {
+      group,
+      update: () => {},
+      setYield: () => {},
+      dispose: () => {},
+    };
+  }
+
   const townX = SITES.town.x;
   const townZ = SITES.town.z;
   const groundY = getTerrainHeight(townX, townZ, mapId) + 0.14;

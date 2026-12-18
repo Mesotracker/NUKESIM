@@ -43,6 +43,74 @@ function distToSegment(
 export const HIGHWAY_X = -4000.0;
 export const HIGHWAY_Z_MIN = -92000.0;
 export const HIGHWAY_Z_MAX = 36000.0;
+export const METRO_RIVER_X = -1560.0;
+
+/**
+ * Returns true if integer 120 m city grid cell (gx, gz) is a designated municipal or suburban park.
+ */
+export function isCityParkCell(gx: number, gz: number): boolean {
+  // Emerald Central Park (360 m x 360 m)
+  if (gx >= 2 && gx <= 4 && gz >= 2 && gz <= 4) return true;
+  // North Oaks Neighborhood Park
+  if (gx >= -1 && gx <= 0 && gz >= -24 && gz <= -23) return true;
+  // Westpark Creek Park
+  if (gx === -22 && gz >= 2 && gz <= 3) return true;
+  // Eastview Community Park
+  if (gx >= 22 && gx <= 23 && gz >= -2 && gz <= -1) return true;
+  // Southgate Memorial Park
+  if (gx >= -3 && gx <= -2 && gz >= 21 && gz <= 22) return true;
+  return false;
+}
+
+export function isCityBridgeZ(kz: number): boolean {
+  return kz === 0 || kz === 4 || kz === -4 || kz === 8 || kz === -8 || kz === 16 || kz === -16;
+}
+
+/**
+ * Returns [0..1] paved city road / sidewalk mask for the 120 m urban & suburban grid.
+ */
+export function getCityStreetMask(x: number, z: number): number {
+  if (Math.abs(x) > 4680 || Math.abs(z) > 4680) return 0;
+  if (Math.abs(x - HIGHWAY_X) < 52) return 0;
+  const r = Math.hypot(x, z);
+  if (r < 126) return 1.0; // Grand Civic Plaza paving
+
+  const kx = Math.round(x / 120);
+  const kz = Math.round(z / 120);
+  const gx = Math.floor(x / 120);
+  const gz = Math.floor(z / 120);
+
+  const dx = Math.abs(x - kx * 120);
+  const dz = Math.abs(z - kz * 120);
+
+  const tierWidth = (k: number) => {
+    const ak = Math.abs(k);
+    if (ak % 10 === 0) return 17.5;
+    if (ak % 2 === 0) return 12.0;
+    return 8.2;
+  };
+
+  let onX = false;
+  if (dx < 18.0 && Math.abs(kx * 120 - METRO_RIVER_X) > 38) {
+    const leftPark = isCityParkCell(kx - 1, gz);
+    const rightPark = isCityParkCell(kx, gz);
+    if (!(leftPark && rightPark) && dx < tierWidth(kx)) {
+      onX = true;
+    }
+  }
+
+  let onZ = false;
+  if (dz < 18.0) {
+    const topPark = isCityParkCell(gx, kz - 1);
+    const botPark = isCityParkCell(gx, kz);
+    const overRiver = Math.abs(x - METRO_RIVER_X) < 42 && !isCityBridgeZ(kz);
+    if (!(topPark && botPark) && !overRiver && dz < tierWidth(kz)) {
+      onZ = true;
+    }
+  }
+
+  return onX || onZ ? 1.0 : 0.0;
+}
 
 /**
  * Returns [0..1] paved US-85 / CO Highway corridor mask at (x, z).
@@ -171,9 +239,15 @@ function getSiteProtectionMask(x: number, z: number): number {
 }
 
 /**
- * Returns [0..1] river water/channel mask (> 0.38 is submerged channel) for river_valley.
+ * Returns [0..1] river water/channel mask (> 0.38 is submerged channel) for river_valley or city.
  */
 export function getRiverMask(x: number, z: number, mapId: MapId = 'desert'): number {
+  if (mapId === 'city') {
+    const dMetro = Math.abs(x - METRO_RIVER_X);
+    if (dMetro > 44) return 0;
+    const endFade = 1.0 - smoothstep(14500, 17500, Math.abs(z));
+    return (1.0 - smoothstep(26.0, 42.0, dMetro)) * endFade;
+  }
   if (mapId !== 'river_valley') return 0;
   const protect = getSiteProtectionMask(x, z);
   if (protect <= 0.01) return 0;
@@ -219,27 +293,28 @@ function getArroyoMask(x: number, z: number): number {
 export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 'desert'): number {
   const r = Math.hypot(x, z);
   const isValley = mapId === 'river_valley';
+  const isCity = mapId === 'city';
 
   // Subtle basin / valley undulations
   const nBroad = (fbm2D(x * 0.00018 + 3.1, z * 0.00018 + 7.4, 4) - 0.5) * (isValley ? 34.0 : 28.0);
   const nMid = (fbm2D(x * 0.0009 - 5.2, z * 0.0009 + 2.8, 3) - 0.5) * (isValley ? 6.2 : 4.5);
   const nFine = (noise2D(x * 0.0065 + 1.7, z * 0.0065 - 8.3) - 0.5) * 0.85;
 
-  // Flat inner floor around Ground Zero & inner test zone
-  const basinFlat = smoothstep(260, 2200, r);
-  let h = (nBroad + nMid) * basinFlat + nFine * smoothstep(55, 220, r);
+  // Flat inner floor around Ground Zero (or wide flat metropolis grade out to 5.4 km)
+  const basinFlat = isCity ? smoothstep(5400, 8400, r) : smoothstep(260, 2200, r);
+  let h = (nBroad + nMid) * basinFlat + nFine * (isCity ? smoothstep(5200, 7400, r) : smoothstep(55, 220, r));
 
   if (isValley) {
     // Gentle valley walls sloping slightly higher away from the river corridor
     const dRiv = Math.abs(x - getMainRiverX(z));
     h += smoothstep(900, 5200, dRiv) * 14.0;
-  } else {
+  } else if (!isCity) {
     // Gentle dip for desert arroyo washes
     h -= getArroyoMask(x, z) * 2.4;
   }
 
-  // Gentle rise moving south toward S-10000
-  h += smoothstep(4500, 11000, z) * 14.0;
+  // Gentle rise moving south toward S-10000 (kept outside city suburbs in city mode)
+  h += (isCity ? smoothstep(6200, 11800, z) : smoothstep(4500, 11000, z)) * 14.0;
 
   // Smooth sculptural eastern escarpment / Timberline massif (broad foothills + rounded ridged crests)
   const ridgeWarp = (fbm2D(z * 0.00018 + 19.0, 2.3, 4) - 0.5) * 3200;
@@ -328,27 +403,40 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
   }
 
   // Flatten clean foundation pads aligned to host ring yStep multiples
-  const flattenSites: Array<[number, number, number, number, number]> = [
-    [0, 0, 125, 220, 0.0],
-    [SITES.jumbo.x, SITES.jumbo.z, 72, 145, 0.5],
-    [SITES.sheds.x, SITES.sheds.z, 84, 165, 0.0],
-    [SITES.ranch.x, SITES.ranch.z, 92, 175, 3.0],
-    [SITES.weststop.x, SITES.weststop.z, 86, 165, 0.0],
-    [SITES.highway4k.x, SITES.highway4k.z, 95, 190, 0.0],
-    [SITES.northsiding.x, SITES.northsiding.z, 86, 165, 4.0],
-    [SITES.s10000.x, SITES.s10000.z, 150, 260, 12.0],
-    [SITES.w10000.x, SITES.w10000.z, 125, 225, 4.0],
-    [SITES.n10000.x, SITES.n10000.z, 125, 225, 4.0],
-    [SITES.southstation.x, SITES.southstation.z, 95, 185, 14.0],
-    [SITES.co_starkville.x, SITES.co_starkville.z, 260, 640, 0.0],
-    [SITES.co_salida.x, SITES.co_salida.z, 260, 640, 0.0],
-    [SITES.co_silverton.x, SITES.co_silverton.z, 260, 640, 0.0],
-    [SITES.co_trinidad.x, SITES.co_trinidad.z, 260, 640, 0.0],
-    [-120, 4600, 90, 175, 4.0],
-    [1580, -320, 62, 135, 0.0],
-    [0, -800, 58, 125, 0.0],
-    [SITES.town.x, SITES.town.z, 125, 225, 1.5],
-  ];
+  const flattenSites: Array<[number, number, number, number, number]> = isCity
+    ? [
+        [0, 0, 160, 260, 0.0],
+        [SITES.highway4k.x, SITES.highway4k.z, 95, 190, 0.0],
+        [SITES.s10000.x, SITES.s10000.z, 150, 260, 12.0],
+        [SITES.w10000.x, SITES.w10000.z, 125, 225, 4.0],
+        [SITES.n10000.x, SITES.n10000.z, 125, 225, 4.0],
+        [SITES.southstation.x, SITES.southstation.z, 95, 185, 14.0],
+        [SITES.co_starkville.x, SITES.co_starkville.z, 260, 640, 0.0],
+        [SITES.co_salida.x, SITES.co_salida.z, 260, 640, 0.0],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 260, 640, 0.0],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 260, 640, 0.0],
+      ]
+    : [
+        [0, 0, 125, 220, 0.0],
+        [SITES.jumbo.x, SITES.jumbo.z, 72, 145, 0.5],
+        [SITES.sheds.x, SITES.sheds.z, 84, 165, 0.0],
+        [SITES.ranch.x, SITES.ranch.z, 92, 175, 3.0],
+        [SITES.weststop.x, SITES.weststop.z, 86, 165, 0.0],
+        [SITES.highway4k.x, SITES.highway4k.z, 95, 190, 0.0],
+        [SITES.northsiding.x, SITES.northsiding.z, 86, 165, 4.0],
+        [SITES.s10000.x, SITES.s10000.z, 150, 260, 12.0],
+        [SITES.w10000.x, SITES.w10000.z, 125, 225, 4.0],
+        [SITES.n10000.x, SITES.n10000.z, 125, 225, 4.0],
+        [SITES.southstation.x, SITES.southstation.z, 95, 185, 14.0],
+        [SITES.co_starkville.x, SITES.co_starkville.z, 260, 640, 0.0],
+        [SITES.co_salida.x, SITES.co_salida.z, 260, 640, 0.0],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 260, 640, 0.0],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 260, 640, 0.0],
+        [-120, 4600, 90, 175, 4.0],
+        [1580, -320, 62, 135, 0.0],
+        [0, -800, 58, 125, 0.0],
+        [SITES.town.x, SITES.town.z, 125, 225, 1.5],
+      ];
   if (isValley) {
     flattenSites.push([-325, 155, 28, 56, 0.0]); // Riverside sawmill pad
   }
@@ -361,8 +449,8 @@ export function getContinuousTerrainHeight(x: number, z: number, mapId: MapId = 
     }
   }
 
-  // Carve river channels below WATER_Y = -1.6 in valley map
-  if (isValley) {
+  // Carve river channels below WATER_Y = -1.6 in valley & city maps
+  if (isValley || isCity) {
     const riv = getRiverMask(x, z, mapId);
     if (riv > 0.001) {
       h = lerp(h, -4.4, smoothstep(0.05, 0.85, riv));
@@ -397,6 +485,10 @@ const PAL_RIVER_BANK = [0x6b604f, 0x5e5344, 0x786c58, 0x4f473a];
 const PAL_VALLEY_ROAD = [0x736353, 0x665749, 0x7e6d5c];
 const PAL_VALLEY_MTN = [0x4e5954, 0x606b63, 0x424b48, 0x727c73, 0x3b443e, 0x59645a];
 
+// Curated Metropolis & Suburbs palette
+const PAL_CITY_LAWN = [0x3e6b35, 0x46753c, 0x36602e, 0x4c7a42];
+const PAL_CITY_SLAB = [0x5d6168, 0x676b72, 0x53575e];
+
 function pickTerrainColor(
   x: number,
   z: number,
@@ -406,6 +498,38 @@ function pickTerrainColor(
   mapId: MapId
 ): number {
   const jitterHash = hash2(ix * 13 + 7, iz * 17 - 11);
+
+  if (mapId === 'city') {
+    if (h > 48) {
+      const stratumIdx = Math.floor((h + (noise2D(x * 0.001, z * 0.001) - 0.5) * 45) / 56);
+      return PAL_VALLEY_MTN[
+        ((stratumIdx % PAL_VALLEY_MTN.length) + PAL_VALLEY_MTN.length) % PAL_VALLEY_MTN.length
+      ];
+    }
+    const riv = getRiverMask(x, z, mapId);
+    if (riv > 0.16) {
+      return 0x5f6368;
+    }
+    if (getHighwayMask(x, z) > 0.35) {
+      return jitterHash > 0.5 ? 0x2a2e33 : 0x31363c;
+    }
+    if (Math.max(Math.abs(x), Math.abs(z)) < 4850) {
+      const gx = Math.floor(x / 120);
+      const gz = Math.floor(z / 120);
+      if (getCityStreetMask(x, z) > 0.5) {
+        return jitterHash > 0.5 ? 0x353940 : 0x3d4148;
+      }
+      if (isCityParkCell(gx, gz) || Math.hypot(x, z) > 1950) {
+        return PAL_CITY_LAWN[Math.floor(jitterHash * PAL_CITY_LAWN.length)];
+      }
+      return PAL_CITY_SLAB[Math.floor(jitterHash * PAL_CITY_SLAB.length)];
+    }
+    const soil = fbm2D(x * 0.0014 + 6.2, z * 0.0014 - 3.9, 3);
+    if (soil < 0.46) {
+      return PAL_FOREST_MOSS[Math.floor(jitterHash * PAL_FOREST_MOSS.length)];
+    }
+    return PAL_MEADOW[Math.floor(jitterHash * PAL_MEADOW.length)];
+  }
 
   if (mapId === 'river_valley') {
     if (h > 48) {
@@ -834,9 +958,9 @@ function buildSmoothTerrainRing(
 }
 
 /**
- * Builds the 3D river & tributary water mesh strictly along carved river corridors in river_valley.
+ * Builds the 3D river & tributary water mesh strictly along carved river corridors in river_valley or city.
  */
-function buildRiverWaterGeo(): THREE.BufferGeometry {
+function buildRiverWaterGeo(mapId: MapId): THREE.BufferGeometry {
   const cell = 18.0;
   const maxQuads = 48000;
   const positions = new Float32Array(maxQuads * 4 * 3);
@@ -856,7 +980,7 @@ function buildRiverWaterGeo(): THREE.BufferGeometry {
     const wx = x0 + cell * 0.5;
     const wz = z0 + cell * 0.5;
     if (Math.hypot(wx, wz) < 195) return;
-    if (getContinuousTerrainHeight(wx, wz, 'river_valley') > WATER_Y + 0.35) return;
+    if (getContinuousTerrainHeight(wx, wz, mapId) > WATER_Y + 0.35) return;
     visited.add(key);
 
     const x1 = x0 + cell;
@@ -885,36 +1009,47 @@ function buildRiverWaterGeo(): THREE.BufferGeometry {
     iCursor += 6;
   };
 
-  // Scan along Main N-S river corridor [-36000 .. +36000]
-  for (let z = -36000; z <= 36000; z += cell) {
-    const iz = Math.floor(z / cell);
-    const rx = getMainRiverX(z);
-    const ixMin = Math.floor((rx - 44) / cell);
-    const ixMax = Math.floor((rx + 44) / cell);
-    for (let ix = ixMin; ix <= ixMax; ix++) {
-      pushCell(ix, iz);
+  if (mapId === 'city') {
+    for (let z = -17500; z <= 17500; z += cell) {
+      const iz = Math.floor(z / cell);
+      const ixMin = Math.floor((METRO_RIVER_X - 42) / cell);
+      const ixMax = Math.floor((METRO_RIVER_X + 42) / cell);
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        pushCell(ix, iz);
+      }
     }
-  }
-
-  // Scan along East Pine Creek tributary [-360 .. 16000]
-  for (let x = -360; x <= 16000; x += cell) {
-    const ix = Math.floor(x / cell);
-    const tz = getTributaryZ(x);
-    const izMin = Math.floor((tz - 34) / cell);
-    const izMax = Math.floor((tz + 34) / cell);
-    for (let iz = izMin; iz <= izMax; iz++) {
-      pushCell(ix, iz);
+  } else {
+    // Scan along Main N-S river corridor [-36000 .. +36000]
+    for (let z = -36000; z <= 36000; z += cell) {
+      const iz = Math.floor(z / cell);
+      const rx = getMainRiverX(z);
+      const ixMin = Math.floor((rx - 44) / cell);
+      const ixMax = Math.floor((rx + 44) / cell);
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        pushCell(ix, iz);
+      }
     }
-  }
 
-  // Scan along West Timber Creek tributary [-14500 .. -180]
-  for (let x = -14500; x <= -180; x += cell) {
-    const ix = Math.floor(x / cell);
-    const wz = getWestCreekZ(x);
-    const izMin = Math.floor((wz - 34) / cell);
-    const izMax = Math.floor((wz + 34) / cell);
-    for (let iz = izMin; iz <= izMax; iz++) {
-      pushCell(ix, iz);
+    // Scan along East Pine Creek tributary [-360 .. 16000]
+    for (let x = -360; x <= 16000; x += cell) {
+      const ix = Math.floor(x / cell);
+      const tz = getTributaryZ(x);
+      const izMin = Math.floor((tz - 34) / cell);
+      const izMax = Math.floor((tz + 34) / cell);
+      for (let iz = izMin; iz <= izMax; iz++) {
+        pushCell(ix, iz);
+      }
+    }
+
+    // Scan along West Timber Creek tributary [-14500 .. -180]
+    for (let x = -14500; x <= -180; x += cell) {
+      const ix = Math.floor(x / cell);
+      const wz = getWestCreekZ(x);
+      const izMin = Math.floor((wz - 34) / cell);
+      const izMax = Math.floor((wz + 34) / cell);
+      for (let iz = izMin; iz <= izMax; iz++) {
+        pushCell(ix, iz);
+      }
     }
   }
 
@@ -1104,6 +1239,7 @@ const TERRAIN_FRAG = /* glsl */ `
   uniform float uForestBurn;
   uniform float uForestSmolder;
   uniform float uValleyFloor;
+  uniform float uCityMode;
   uniform float uFloodlightsOn;
   uniform float uDawnProgress;
 
@@ -1152,13 +1288,109 @@ const TERRAIN_FRAG = /* glsl */ `
     float slopeAmt = clamp((1.0 - N.y) * 3.8, 0.0, 1.0);
     vec3 albedo = max(vec3(0.02), vColor * (1.0 + midDetail + rockNoise * slopeAmt) + speck);
 
-    if (microFade > 0.05) {
+    if (uCityMode < 0.5 && microFade > 0.05) {
       float rutX = abs(abs(vWorldPos.x) - 1.45);
       float rutZ = abs(abs(vWorldPos.z) - 1.45);
       float rut = (1.0 - smoothstep(0.18, 0.45, min(rutX, rutZ))) * microFade * 0.18;
       if (abs(vWorldPos.x) < 4.5 || abs(vWorldPos.z) < 4.5) {
         albedo *= (1.0 - rut);
       }
+    }
+
+    // Crisp procedural Metropolis & Suburbs street grid, Civic Plaza, Parks & Suburban lots
+    float cityStreetGlow = 0.0;
+    if (uCityMode > 0.5 && max(abs(vWorldPos.x), abs(vWorldPos.z)) < 4740.0 && abs(vWorldPos.x + 4000.0) > 42.0) {
+      float cityFade = 1.0 - smoothstep(2600.0, 9600.0, vDist);
+      vec2 gridIdx = floor(vWorldPos.xz / 120.0 + 0.5);
+      vec2 cellCoord = floor(vWorldPos.xz / 120.0);
+      vec2 nearestRoad = gridIdx * 120.0;
+      float dxR = abs(vWorldPos.x - nearestRoad.x);
+      float dzR = abs(vWorldPos.z - nearestRoad.y);
+
+      float isBlvdX = 1.0 - step(0.1, abs(mod(gridIdx.x + 1000.0, 10.0)));
+      float isBlvdZ = 1.0 - step(0.1, abs(mod(gridIdx.y + 1000.0, 10.0)));
+      float isAveX = 1.0 - step(0.1, abs(mod(gridIdx.x + 1000.0, 2.0)));
+      float isAveZ = 1.0 - step(0.1, abs(mod(gridIdx.y + 1000.0, 2.0)));
+
+      float asphHalfX = mix(mix(5.2, 8.2, isAveX), 12.6, isBlvdX);
+      float sideHalfX = asphHalfX + 3.4;
+      float asphHalfZ = mix(mix(5.2, 8.2, isAveZ), 12.6, isBlvdZ);
+      float sideHalfZ = asphHalfZ + 3.4;
+
+      // Park bounds (Emerald Central Park [240..600] + neighborhood parks)
+      float inCentralPark = step(242.0, vWorldPos.x) * step(vWorldPos.x, 598.0) * step(242.0, vWorldPos.z) * step(vWorldPos.z, 598.0);
+      float inNorthPark = step(-118.0, vWorldPos.x) * step(vWorldPos.x, 118.0) * step(-2878.0, vWorldPos.z) * step(vWorldPos.z, -2642.0);
+      float inWestPark = step(-2638.0, vWorldPos.x) * step(vWorldPos.x, -2522.0) * step(242.0, vWorldPos.z) * step(vWorldPos.z, 478.0);
+      float inEastPark = step(2642.0, vWorldPos.x) * step(vWorldPos.x, 2878.0) * step(-238.0, vWorldPos.z) * step(vWorldPos.z, -2.0);
+      float inSouthPark = step(-358.0, vWorldPos.x) * step(vWorldPos.x, -122.0) * step(2522.0, vWorldPos.z) * step(vWorldPos.z, 2758.0);
+      float inPark = clamp(inCentralPark + inNorthPark + inWestPark + inEastPark + inSouthPark, 0.0, 1.0);
+
+      float overRiver = 1.0 - smoothstep(32.0, 44.0, abs(vWorldPos.x + 1560.0));
+      float inPlaza = 1.0 - smoothstep(118.0, 134.0, rGZ);
+
+      float roadMaskX = (1.0 - smoothstep(sideHalfX - 0.5, sideHalfX + 0.5, dxR)) *
+                        step(40.0, abs(nearestRoad.x + 1560.0)) * (1.0 - inPark) * (1.0 - inPlaza);
+      float roadMaskZ = (1.0 - smoothstep(sideHalfZ - 0.5, sideHalfZ + 0.5, dzR)) *
+                        (1.0 - overRiver) * (1.0 - inPark) * (1.0 - inPlaza);
+      float asphMaskX = (1.0 - smoothstep(asphHalfX - 0.4, asphHalfX + 0.4, dxR)) *
+                        step(40.0, abs(nearestRoad.x + 1560.0)) * (1.0 - inPark) * (1.0 - inPlaza);
+      float asphMaskZ = (1.0 - smoothstep(asphHalfZ - 0.4, asphHalfZ + 0.4, dzR)) *
+                        (1.0 - overRiver) * (1.0 - inPark) * (1.0 - inPlaza);
+
+      float anySidewalk = clamp(max(roadMaskX, roadMaskZ), 0.0, 1.0);
+      float anyAsphalt = clamp(max(asphMaskX, asphMaskZ), 0.0, 1.0);
+
+      vec3 urbanBlockCol = mix(vec3(0.30, 0.31, 0.33), vec3(0.35, 0.36, 0.38), hash21(cellCoord + 19.0)) + speck * 0.45;
+      float isSuburb = smoothstep(1860.0, 2060.0, max(abs(vWorldPos.x), abs(vWorldPos.z)));
+      float grassN = vnoise(vWorldPos.xz * 0.045);
+      vec3 suburbLawn = mix(vec3(0.16, 0.33, 0.14), vec3(0.24, 0.42, 0.18), grassN) + speck * 0.35;
+
+      // Residential house driveways along edges of suburban lots
+      vec2 inBlockPos = vWorldPos.xz - (cellCoord * 120.0 + vec2(60.0));
+      float drivewayBand = step(20.0, abs(inBlockPos.y)) * (1.0 - smoothstep(2.0, 3.2, abs(mod(abs(inBlockPos.x) + 12.0, 26.0) - 13.0)));
+      suburbLawn = mix(suburbLawn, vec3(0.42, 0.43, 0.45), drivewayBand * isSuburb * 0.65 * microFade);
+
+      vec3 baseLot = mix(urbanBlockCol, suburbLawn, isSuburb);
+      if (inPark > 0.5) {
+        vec3 parkGrass = mix(vec3(0.15, 0.36, 0.14), vec3(0.23, 0.45, 0.19), grassN) + speck * 0.3;
+        float walkPath = 1.0 - smoothstep(2.2, 3.4, abs(inBlockPos.x * 0.72 + inBlockPos.y * 0.68));
+        baseLot = mix(parkGrass, vec3(0.56, 0.53, 0.48), walkPath * 0.75);
+      }
+      if (inPlaza > 0.05) {
+        float checker = mod(floor(vWorldPos.x * 0.25) + floor(vWorldPos.z * 0.25), 2.0);
+        vec3 granite = mix(vec3(0.44, 0.43, 0.41), vec3(0.52, 0.51, 0.49), checker * 0.6);
+        float lawnRing = (1.0 - smoothstep(94.0, 99.0, rGZ)) * smoothstep(76.0, 81.0, rGZ);
+        granite = mix(granite, vec3(0.19, 0.38, 0.16), lawnRing * 0.9);
+        baseLot = mix(baseLot, granite, inPlaza);
+      }
+
+      // Sidewalk & asphalt composite
+      float tileGrid = mod(floor(vWorldPos.x * 0.4) + floor(vWorldPos.z * 0.4), 2.0) * 0.03 * microFade;
+      vec3 sidewalkCol = vec3(0.46, 0.47, 0.49) + tileGrid + speck * 0.35;
+      vec3 asphCol = vec3(0.105, 0.115, 0.13) + speck * 0.55;
+
+      // Crisp yellow centerlines & zebra crosswalk bars
+      float stripeFade = 1.0 - smoothstep(380.0, 1850.0, vDist);
+      if (stripeFade > 0.02 && anyAsphalt > 0.4) {
+        float dashZ = step(0.45, fract(vWorldPos.z * 0.08));
+        float dashX = step(0.45, fract(vWorldPos.x * 0.08));
+        float centerX = (1.0 - smoothstep(0.12, 0.26, dxR)) * step(18.0, dzR) * asphMaskX * mix(dashZ, 1.0, isBlvdX);
+        float centerZ = (1.0 - smoothstep(0.12, 0.26, dzR)) * step(18.0, dxR) * asphMaskZ * mix(dashX, 1.0, isBlvdZ);
+        asphCol = mix(asphCol, vec3(0.84, 0.65, 0.20), clamp(centerX + centerZ, 0.0, 1.0) * stripeFade * 0.85);
+
+        float crossBarX = step(0.48, fract(vWorldPos.x * 0.42)) * (1.0 - smoothstep(sideHalfZ - 0.5, sideHalfZ + 3.2, dzR)) * smoothstep(sideHalfZ - 1.2, sideHalfZ - 0.3, dzR) * asphMaskX;
+        float crossBarZ = step(0.48, fract(vWorldPos.z * 0.42)) * (1.0 - smoothstep(sideHalfX - 0.5, sideHalfX + 3.2, dxR)) * smoothstep(sideHalfX - 1.2, sideHalfX - 0.3, dxR) * asphMaskZ;
+        asphCol = mix(asphCol, vec3(0.82, 0.83, 0.85), clamp(crossBarX + crossBarZ, 0.0, 1.0) * stripeFade * 0.78);
+      }
+
+      vec3 citySurf = mix(baseLot, sidewalkCol, anySidewalk);
+      citySurf = mix(citySurf, asphCol, anyAsphalt);
+      albedo = mix(albedo, citySurf, cityFade * (1.0 - overRiver));
+
+      // Warm pre-dawn streetlamp glow pools at intersections & boulevards
+      float dCorner = length(vec2(dxR - sideHalfX, dzR - sideHalfZ));
+      float dInter = length(vec2(dxR, dzR));
+      cityStreetGlow = (exp(-pow(dCorner / 11.0, 2.0)) * 0.55 + exp(-pow(dInter / 19.0, 2.0)) * 0.35) * (1.0 - inPark) * (1.0 - overRiver);
     }
 
     // Continuous crisp paved 2-lane US-85 / Colorado Highway at x = -4000 (4 km W of GZ)
@@ -1222,12 +1454,12 @@ const TERRAIN_FRAG = /* glsl */ `
         emissive += moltenCol * pow(max(0.0001, heat), 1.35) * 2.4;
       }
 
-      // Wildfire burned ground charcoal & smoldering ember veins in timbered terrain
+      // Wildfire / urban conflagration burned ground charcoal & smoldering ember veins
       if (uWildfireRadius > 90.0 && (uForestBurn > 0.01 || uForestSmolder > 0.01)) {
         float wfN = vnoise(vWorldPos.xz * 0.012);
         float wfDist = rGZ + (wfN - 0.5) * 140.0;
         float burnZone = smoothstep(cRad * 1.1, cRad * 1.6, rGZ) * (1.0 - smoothstep(uWildfireRadius * 0.72, uWildfireRadius * 1.08, wfDist));
-        float patchMask = smoothstep(0.32, 0.76, wfN) * burnZone * mix(0.28, 0.88, uValleyFloor);
+        float patchMask = smoothstep(0.32, 0.76, wfN) * burnZone * mix(0.28, 0.88, max(uValleyFloor, uCityMode * 0.85));
         float sootAmt = patchMask * clamp(uForestBurn * 0.65 + uForestSmolder * 0.85, 0.0, 0.92);
         albedo = mix(albedo, vec3(0.055, 0.048, 0.044), sootAmt);
         float coalVeins = smoothstep(0.76, 0.96, vnoise(vWorldPos.xz * 0.28) + (cellNoise - 0.5) * 0.35);
@@ -1286,17 +1518,24 @@ const TERRAIN_FRAG = /* glsl */ `
       lighting *= (1.0 - towerAO);
     }
 
+    if (uCityMode > 0.5 && cityStreetGlow > 0.001) {
+      float gridOn = step(uShockRadius + 25.0, rGZ) * (1.0 - smoothstep(0.65, 1.0, uDawnProgress) * 0.55);
+      lighting += vec3(1.05, 0.72, 0.34) * cityStreetGlow * gridOn * 0.55;
+    }
+
     float dS10 = length(vWorldPos.xz - vec2(0.0, 9144.0));
     if (dS10 < 75.0) {
       lighting += vec3(0.95, 0.66, 0.34) * exp(-pow(max(0.0001, dS10) / 28.0, 1.8)) * 0.65;
     }
-    float dRanch = length(vWorldPos.xz - vec2(1420.0, 2888.0));
-    if (dRanch < 55.0) {
-      lighting += vec3(0.95, 0.62, 0.28) * exp(-pow(max(0.0001, dRanch) / 22.0, 1.8)) * 0.42;
-    }
-    float dJumbo = length(vWorldPos.xz - vec2(-518.0, -518.0));
-    if (dJumbo < 50.0) {
-      lighting += vec3(0.95, 0.68, 0.36) * pFactor(dJumbo) * 0.48 * (1.0 - smoothstep(0.95, 1.15, uTime));
+    if (uCityMode < 0.5) {
+      float dRanch = length(vWorldPos.xz - vec2(1420.0, 2888.0));
+      if (dRanch < 55.0) {
+        lighting += vec3(0.95, 0.62, 0.28) * exp(-pow(max(0.0001, dRanch) / 22.0, 1.8)) * 0.42;
+      }
+      float dJumbo = length(vWorldPos.xz - vec2(-518.0, -518.0));
+      if (dJumbo < 50.0) {
+        lighting += vec3(0.95, 0.68, 0.36) * pFactor(dJumbo) * 0.48 * (1.0 - smoothstep(0.95, 1.15, uTime));
+      }
     }
 
     vec3 col = albedo * lighting + emissive;
@@ -1329,8 +1568,9 @@ export interface TerrainSystem {
 
 export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   const isValley = mapId === 'river_valley';
+  const isCity = mapId === 'city';
   const group = new THREE.Group();
-  group.name = isValley ? 'RiverValleyTerrain' : 'DesertTerrain';
+  group.name = isCity ? 'CityTerrain' : isValley ? 'RiverValleyTerrain' : 'DesertTerrain';
 
   // Helper injected cleanly into TERRAIN_FRAG before compiling
   const terrainFragSource = TERRAIN_FRAG.replace(
@@ -1351,6 +1591,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     uForestBurn: { value: 0 },
     uForestSmolder: { value: 0 },
     uValleyFloor: { value: isValley ? 1.0 : 0.0 },
+    uCityMode: { value: isCity ? 1.0 : 0.0 },
     uFloodlightsOn: { value: 1 },
     uDawnProgress: { value: 0 },
     uFireballPos: { value: new THREE.Vector3(0, 29, 0) },
@@ -1407,23 +1648,35 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   }
 
   // High-detail local 2.2 m / 3.0 m microvoxel ground pads beneath key sites & distant Colorado towns
-  const localPads: Array<[number, number, number, number]> = [
-    [SITES.jumbo.x, SITES.jumbo.z, 76, 2.2],
-    [SITES.sheds.x, SITES.sheds.z, 84, 2.2],
-    [SITES.ranch.x, SITES.ranch.z, 92, 2.2],
-    [SITES.weststop.x, SITES.weststop.z, 86, 2.2],
-    [SITES.highway4k.x, SITES.highway4k.z, 105, 2.2],
-    [SITES.northsiding.x, SITES.northsiding.z, 86, 2.2],
-    [SITES.s10000.x, SITES.s10000.z, 98, 2.2],
-    [SITES.w10000.x, SITES.w10000.z, 88, 2.2],
-    [SITES.n10000.x, SITES.n10000.z, 88, 2.2],
-    [SITES.southstation.x, SITES.southstation.z, 80, 2.2],
-    [SITES.town.x, SITES.town.z, 125, 2.2],
-    [SITES.co_starkville.x, SITES.co_starkville.z, 175, 3.5],
-    [SITES.co_salida.x, SITES.co_salida.z, 175, 3.5],
-    [SITES.co_silverton.x, SITES.co_silverton.z, 175, 3.5],
-    [SITES.co_trinidad.x, SITES.co_trinidad.z, 175, 3.5],
-  ];
+  const localPads: Array<[number, number, number, number]> = isCity
+    ? [
+        [SITES.highway4k.x, SITES.highway4k.z, 105, 2.2],
+        [SITES.s10000.x, SITES.s10000.z, 98, 2.2],
+        [SITES.w10000.x, SITES.w10000.z, 88, 2.2],
+        [SITES.n10000.x, SITES.n10000.z, 88, 2.2],
+        [SITES.southstation.x, SITES.southstation.z, 80, 2.2],
+        [SITES.co_starkville.x, SITES.co_starkville.z, 175, 3.5],
+        [SITES.co_salida.x, SITES.co_salida.z, 175, 3.5],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 175, 3.5],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 175, 3.5],
+      ]
+    : [
+        [SITES.jumbo.x, SITES.jumbo.z, 76, 2.2],
+        [SITES.sheds.x, SITES.sheds.z, 84, 2.2],
+        [SITES.ranch.x, SITES.ranch.z, 92, 2.2],
+        [SITES.weststop.x, SITES.weststop.z, 86, 2.2],
+        [SITES.highway4k.x, SITES.highway4k.z, 105, 2.2],
+        [SITES.northsiding.x, SITES.northsiding.z, 86, 2.2],
+        [SITES.s10000.x, SITES.s10000.z, 98, 2.2],
+        [SITES.w10000.x, SITES.w10000.z, 88, 2.2],
+        [SITES.n10000.x, SITES.n10000.z, 88, 2.2],
+        [SITES.southstation.x, SITES.southstation.z, 80, 2.2],
+        [SITES.town.x, SITES.town.z, 125, 2.2],
+        [SITES.co_starkville.x, SITES.co_starkville.z, 175, 3.5],
+        [SITES.co_salida.x, SITES.co_salida.z, 175, 3.5],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 175, 3.5],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 175, 3.5],
+      ];
   for (const [px, pz, half, cell] of localPads) {
     const padOffset = half >= 150 ? 0.16 : 0.12;
     const geo = buildVoxelTerrainPatch(px, pz, half, 0, cell, 0.25, 6.0, mapId, padOffset, true);
@@ -1432,7 +1685,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     group.add(mesh);
   }
 
-  // ---- River Valley Water Surface Mesh ----
+  // ---- River Valley / Metro River Water Surface Mesh ----
   const waterUniforms = {
     uWallTime: { value: 0 },
     uDawnProgress: uniforms.uDawnProgress,
@@ -1446,8 +1699,8 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     uFogHorizonEast: uniforms.uFogHorizonEast,
   };
 
-  if (isValley) {
-    const waterGeo = buildRiverWaterGeo();
+  if (isValley || isCity) {
+    const waterGeo = buildRiverWaterGeo(mapId);
     disposableGeos.push(waterGeo);
     const waterMat = new THREE.ShaderMaterial({
       uniforms: waterUniforms,
@@ -1575,7 +1828,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   scrubGeo.translate(0, 0.5, 0);
   disposableGeos.push(scrubGeo);
 
-  const scrubCount = isValley ? 2600 : 3800;
+  const scrubCount = isCity ? 1800 : isValley ? 2600 : 3800;
   const scrubMat = new THREE.ShaderMaterial({
     uniforms: scrubUniforms,
     vertexShader: /* glsl */ `
@@ -1680,27 +1933,34 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   const cols = new Float32Array(scrubCount * 3);
   const kinds = new Float32Array(scrubCount);
 
-  const rand = mulberry32(isValley ? 99450716 : 19450716);
-  const palScrub = isValley
+  const rand = mulberry32(isCity ? 88450716 : isValley ? 99450716 : 19450716);
+  const palScrub = isCity || isValley
     ? [0x3d5832, 0x324a29, 0x4b683c, 0x526b42]
     : [0x444e38, 0x38412e, 0x525c44, 0x5d5841, 0x4c543e];
-  const palRock = isValley
+  const palRock = isCity || isValley
     ? [0x686b66, 0x585c57, 0x777973, 0x4f534e]
     : [0x7c6c5d, 0x6b5d51, 0x8d7b6a, 0x5f5349];
 
-  const clusters: Array<[number, number, number, number, number]> = [
-    [0, 0, 28, 220, 0.22],
-    [SITES.jumbo.x, SITES.jumbo.z, 24, 160, 0.09],
-    [SITES.sheds.x, SITES.sheds.z, 28, 175, 0.09],
-    [SITES.ranch.x, SITES.ranch.z, 32, 185, 0.09],
-    [SITES.weststop.x, SITES.weststop.z, 32, 185, 0.06],
-    [SITES.northsiding.x, SITES.northsiding.z, 32, 185, 0.06],
-    [SITES.s10000.x, SITES.s10000.z, 36, 195, 0.08],
-    [SITES.w10000.x, SITES.w10000.z, 36, 200, 0.05],
-    [SITES.n10000.x, SITES.n10000.z, 36, 200, 0.05],
-    [0, 0, 220, 4200, 0.14],
-    [0, 0, 4200, 9500, 0.07],
-  ];
+  const clusters: Array<[number, number, number, number, number]> = isCity
+    ? [
+        [SITES.s10000.x, SITES.s10000.z, 36, 195, 0.12],
+        [SITES.w10000.x, SITES.w10000.z, 36, 200, 0.10],
+        [SITES.n10000.x, SITES.n10000.z, 36, 200, 0.10],
+        [0, 0, 4900, 10500, 0.68],
+      ]
+    : [
+        [0, 0, 28, 220, 0.22],
+        [SITES.jumbo.x, SITES.jumbo.z, 24, 160, 0.09],
+        [SITES.sheds.x, SITES.sheds.z, 28, 175, 0.09],
+        [SITES.ranch.x, SITES.ranch.z, 32, 185, 0.09],
+        [SITES.weststop.x, SITES.weststop.z, 32, 185, 0.06],
+        [SITES.northsiding.x, SITES.northsiding.z, 32, 185, 0.06],
+        [SITES.s10000.x, SITES.s10000.z, 36, 195, 0.08],
+        [SITES.w10000.x, SITES.w10000.z, 36, 200, 0.05],
+        [SITES.n10000.x, SITES.n10000.z, 36, 200, 0.05],
+        [0, 0, 220, 4200, 0.14],
+        [0, 0, 4200, 9500, 0.07],
+      ];
 
   let placed = 0;
   let guard = 0;
@@ -1720,12 +1980,17 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     const rad = cl[2] + Math.sqrt(rand()) * (cl[3] - cl[2]);
     const x = cl[0] + Math.cos(ang) * rad;
     const z = cl[1] + Math.sin(ang) * rad;
-    if (getRoadMask(x, z) > 0.25 || getHighwayMask(x, z) > 0.15) continue;
-    if (isValley && getRiverMask(x, z, mapId) > 0.05) continue;
+    if (isCity) {
+      if (Math.max(Math.abs(x), Math.abs(z)) < 4850) continue;
+    } else if (getRoadMask(x, z) > 0.25) {
+      continue;
+    }
+    if (getHighwayMask(x, z) > 0.15) continue;
+    if ((isValley || isCity) && getRiverMask(x, z, mapId) > 0.05) continue;
 
     const y = getContinuousTerrainHeight(x, z, mapId) - 0.08;
-    const isRock = rand() < (isValley ? 0.42 : 0.34);
-    const isYucca = !isValley && !isRock && rand() < 0.12;
+    const isRock = rand() < (isValley || isCity ? 0.42 : 0.34);
+    const isYucca = !isValley && !isCity && !isRock && rand() < 0.12;
 
     if (isRock) {
       const s = 0.45 + rand() * 1.15;
@@ -1811,65 +2076,93 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   scrubMesh.frustumCulled = false;
   group.add(scrubMesh);
 
-  // ---- Multi-Species Instanced Microvoxel Forest & Woodland Trees (both maps!) ----
-  const treeClearings: Array<[number, number, number]> = [
-    [0, 0, 74],
-    [SITES.jumbo.x, SITES.jumbo.z, 38],
-    [SITES.sheds.x, SITES.sheds.z, 44],
-    [SITES.ranch.x, SITES.ranch.z, 48],
-    [SITES.town.x, SITES.town.z, 126],
-    [SITES.weststop.x, SITES.weststop.z, 52],
-    [SITES.highway4k.x, SITES.highway4k.z, 36],
-    [SITES.northsiding.x, SITES.northsiding.z, 48],
-    [SITES.s10000.x, SITES.s10000.z, 68],
-    [SITES.w10000.x, SITES.w10000.z, 54],
-    [SITES.n10000.x, SITES.n10000.z, 54],
-    [SITES.southstation.x, SITES.southstation.z, 44],
-    [SITES.co_starkville.x, SITES.co_starkville.z, 136],
-    [SITES.co_salida.x, SITES.co_salida.z, 136],
-    [SITES.co_silverton.x, SITES.co_silverton.z, 136],
-    [SITES.co_trinidad.x, SITES.co_trinidad.z, 136],
-    [-120, 4600, 46],
-    [1580, -320, 30],
-    [0, -800, 26],
-    [-325, 155, 34], // Sawmill clearing
-    [-260, 0, 42], // Bridge 1
-    [440, -440, 42], // Bridge 2
-    [0, -286, 34], // Bridge 3
-    [-4772, 4372, 42], // Bridge 4
-  ];
-
-  const treeZones: Array<[number, number, number, number, number]> = isValley
+  // ---- Multi-Species Instanced Microvoxel Forest & Woodland Trees (all maps!) ----
+  const treeClearings: Array<[number, number, number]> = isCity
     ? [
-        [-260, 0, 42, 600, 0.05], // West river corridor near GZ
-        [440, -440, 40, 620, 0.05], // East Pine Creek corridor
-        [-4772, 4372, 42, 680, 0.04], // West Timber Creek corridor
-        [0, 0, 82, 1600, 0.14], // Dense inner forest & blowdown showcase zone
-        [SITES.town.x, SITES.town.z, 126, 860, 0.05], // Town woodland belt
-        [SITES.ranch.x, SITES.ranch.z, 48, 650, 0.03], // Ranch groves
-        [SITES.weststop.x, SITES.weststop.z, 54, 620, 0.03], // West Stop pines
-        [SITES.northsiding.x, SITES.northsiding.z, 50, 620, 0.03], // North Siding pines
-        [SITES.s10000.x, SITES.s10000.z, 70, 720, 0.03], // S-10000 pine belt
-        [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1400, 0.05],
-        [SITES.co_salida.x, SITES.co_salida.z, 138, 1400, 0.05],
-        [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1400, 0.05],
-        [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1400, 0.05],
-        [0, 0, 1600, 6800, 0.16], // Broad mid-valley timberland
-        [0, 0, 6800, 26000, 0.19], // Outer valley & mountain timber slopes
+        [0, 0, 128],
+        [420, 420, 26], // Central Park pond clearing
+        [SITES.highway4k.x, SITES.highway4k.z, 36],
+        [SITES.s10000.x, SITES.s10000.z, 68],
+        [SITES.w10000.x, SITES.w10000.z, 54],
+        [SITES.n10000.x, SITES.n10000.z, 54],
+        [SITES.southstation.x, SITES.southstation.z, 44],
+        [SITES.co_starkville.x, SITES.co_starkville.z, 136],
+        [SITES.co_salida.x, SITES.co_salida.z, 136],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 136],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 136],
       ]
     : [
-        [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1250, 0.18], // Front Range town groves
-        [SITES.co_salida.x, SITES.co_salida.z, 138, 1250, 0.18],
-        [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1250, 0.18],
-        [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1250, 0.18],
-        [SITES.town.x, SITES.town.z, 126, 620, 0.06], // Engle Junction cottonwoods
-        [SITES.ranch.x, SITES.ranch.z, 48, 520, 0.05], // Ranch cottonwoods & mesquite
-        [SITES.weststop.x, SITES.weststop.z, 54, 480, 0.04],
-        [0, 0, 220, 4200, 0.06], // Sparse desert juniper/pinyon scatter
-        [0, 0, 4200, 14500, 0.07], // Foothill pinyon & ponderosa belt
+        [0, 0, 74],
+        [SITES.jumbo.x, SITES.jumbo.z, 38],
+        [SITES.sheds.x, SITES.sheds.z, 44],
+        [SITES.ranch.x, SITES.ranch.z, 48],
+        [SITES.town.x, SITES.town.z, 126],
+        [SITES.weststop.x, SITES.weststop.z, 52],
+        [SITES.highway4k.x, SITES.highway4k.z, 36],
+        [SITES.northsiding.x, SITES.northsiding.z, 48],
+        [SITES.s10000.x, SITES.s10000.z, 68],
+        [SITES.w10000.x, SITES.w10000.z, 54],
+        [SITES.n10000.x, SITES.n10000.z, 54],
+        [SITES.southstation.x, SITES.southstation.z, 44],
+        [SITES.co_starkville.x, SITES.co_starkville.z, 136],
+        [SITES.co_salida.x, SITES.co_salida.z, 136],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 136],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 136],
+        [-120, 4600, 46],
+        [1580, -320, 30],
+        [0, -800, 26],
+        [-325, 155, 34], // Sawmill clearing
+        [-260, 0, 42], // Bridge 1
+        [440, -440, 42], // Bridge 2
+        [0, -286, 34], // Bridge 3
+        [-4772, 4372, 42], // Bridge 4
       ];
 
-  const totalTreeTarget = isValley ? 21000 : 6400;
+  const treeZones: Array<[number, number, number, number, number]> = isCity
+    ? [
+        [420, 420, 28, 175, 0.09], // Emerald Central Park groves
+        [0, -2760, 10, 115, 0.03], // North Oaks park
+        [-2580, 360, 10, 105, 0.02], // Westpark green
+        [2760, -120, 10, 115, 0.02], // Eastview park
+        [-240, 2640, 10, 115, 0.02], // Southgate park
+        [0, 0, 1980, 4620, 0.48], // Suburban yards, greenbelts & boulevards
+        [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1250, 0.04],
+        [SITES.co_salida.x, SITES.co_salida.z, 138, 1250, 0.04],
+        [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1250, 0.04],
+        [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1250, 0.04],
+        [0, 0, 4900, 17500, 0.18], // Outer metro hills & foothills
+      ]
+    : isValley
+      ? [
+          [-260, 0, 42, 600, 0.05], // West river corridor near GZ
+          [440, -440, 40, 620, 0.05], // East Pine Creek corridor
+          [-4772, 4372, 42, 680, 0.04], // West Timber Creek corridor
+          [0, 0, 82, 1600, 0.14], // Dense inner forest & blowdown showcase zone
+          [SITES.town.x, SITES.town.z, 126, 860, 0.05], // Town woodland belt
+          [SITES.ranch.x, SITES.ranch.z, 48, 650, 0.03], // Ranch groves
+          [SITES.weststop.x, SITES.weststop.z, 54, 620, 0.03], // West Stop pines
+          [SITES.northsiding.x, SITES.northsiding.z, 50, 620, 0.03], // North Siding pines
+          [SITES.s10000.x, SITES.s10000.z, 70, 720, 0.03], // S-10000 pine belt
+          [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1400, 0.05],
+          [SITES.co_salida.x, SITES.co_salida.z, 138, 1400, 0.05],
+          [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1400, 0.05],
+          [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1400, 0.05],
+          [0, 0, 1600, 6800, 0.16], // Broad mid-valley timberland
+          [0, 0, 6800, 26000, 0.19], // Outer valley & mountain timber slopes
+        ]
+      : [
+          [SITES.co_starkville.x, SITES.co_starkville.z, 138, 1250, 0.18], // Front Range town groves
+          [SITES.co_salida.x, SITES.co_salida.z, 138, 1250, 0.18],
+          [SITES.co_silverton.x, SITES.co_silverton.z, 138, 1250, 0.18],
+          [SITES.co_trinidad.x, SITES.co_trinidad.z, 138, 1250, 0.18],
+          [SITES.town.x, SITES.town.z, 126, 620, 0.06], // Engle Junction cottonwoods
+          [SITES.ranch.x, SITES.ranch.z, 48, 520, 0.05], // Ranch cottonwoods & mesquite
+          [SITES.weststop.x, SITES.weststop.z, 54, 480, 0.04],
+          [0, 0, 220, 4200, 0.06], // Sparse desert juniper/pinyon scatter
+          [0, 0, 4200, 14500, 0.07], // Foothill pinyon & ponderosa belt
+        ];
+
+  const totalTreeTarget = isCity ? 11500 : isValley ? 21000 : 6400;
   const archetypeBuckets: Record<
     TreeArchetype,
     {
@@ -1891,7 +2184,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
   const palAspen = [0x6e8537, 0x899a3e, 0x5d7835, 0xa2a442, 0x526e34];
   const palJuniper = [0x4c5d3b, 0x405033, 0x586944, 0x626b46];
 
-  const tRand = mulberry32(isValley ? 45071999 : 45071998);
+  const tRand = mulberry32(isCity ? 45072025 : isValley ? 45071999 : 45071998);
   let tPlaced = 0;
   let tGuard = 0;
 
@@ -1912,8 +2205,27 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     const x = zone[0] + Math.cos(ang) * rad;
     const z = zone[1] + Math.sin(ang) * rad;
 
-    if (getRoadMask(x, z) > 0.12 || getHighwayMask(x, z) > 0.12) continue;
-    if (isValley && getRiverMask(x, z, mapId) > 0.03) continue;
+    if (getHighwayMask(x, z) > 0.12) continue;
+    if (isCity) {
+      const inMetroBounds = Math.abs(x) < 4680 && Math.abs(z) < 4680;
+      if (inMetroBounds) {
+        if (getCityStreetMask(x, z) > 0.1) continue;
+        if (Math.abs(x - HIGHWAY_X) < 62) continue;
+        const gx = Math.floor(x / 120);
+        const gz = Math.floor(z / 120);
+        const inPark = isCityParkCell(gx, gz);
+        const onRiverEsplanade = Math.abs(x - METRO_RIVER_X) > 46 && Math.abs(x - METRO_RIVER_X) < 110;
+        if (!inPark && !onRiverEsplanade) {
+          if (Math.max(Math.abs(x), Math.abs(z)) < 1940) continue;
+          // Inside suburban block: keep clear of house lot bands (|lz| in 13..35)
+          const lz = z - (gz * 120 + 60);
+          if (Math.abs(lz) > 10 && Math.abs(lz) < 35) continue;
+        }
+      }
+    } else if (getRoadMask(x, z) > 0.12) {
+      continue;
+    }
+    if ((isValley || isCity) && getRiverMask(x, z, mapId) > 0.03) continue;
 
     let blocked = false;
     for (let i = 0; i < treeClearings.length; i++) {
@@ -1929,7 +2241,9 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     if (y < WATER_Y + 0.35 || y > 540) continue;
 
     // Pick species realistically by elevation & moisture
-    const nearWater = isValley && Math.abs(x - getMainRiverX(z)) < 320;
+    const nearWater =
+      (isValley && Math.abs(x - getMainRiverX(z)) < 320) ||
+      (isCity && Math.abs(x - METRO_RIVER_X) < 180);
     const nearCoTown = Math.abs(z) > 12500;
     const spRoll = tRand();
     let species: TreeArchetype;
@@ -1937,7 +2251,18 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
     let h: number;
     let wRatio: number;
 
-    if (isValley) {
+    if (isCity) {
+      const inMetro = Math.abs(x) < 4700 && Math.abs(z) < 4700;
+      if (inMetro) {
+        species = spRoll < 0.62 ? 'aspen' : spRoll < 0.86 ? 'ponderosa' : 'spruce';
+      } else if (y > 95) {
+        species = spRoll < 0.56 ? 'spruce' : spRoll < 0.86 ? 'ponderosa' : 'juniper';
+      } else if (nearWater || nearCoTown) {
+        species = spRoll < 0.50 ? 'aspen' : spRoll < 0.80 ? 'ponderosa' : 'spruce';
+      } else {
+        species = spRoll < 0.42 ? 'ponderosa' : spRoll < 0.72 ? 'aspen' : spRoll < 0.90 ? 'spruce' : 'juniper';
+      }
+    } else if (isValley) {
       if (y > 95) {
         species = spRoll < 0.60 ? 'spruce' : spRoll < 0.88 ? 'ponderosa' : 'juniper';
       } else if (nearWater || nearCoTown) {
@@ -1972,7 +2297,7 @@ export function createTerrainSystem(mapId: MapId = 'desert'): TerrainSystem {
       wRatio = 0.48 + tRand() * 0.22;
     } else if (species === 'aspen') {
       pal = palAspen;
-      h = 7.2 + tRand() * 10.5;
+      h = isCity && Math.abs(x) < 4700 && Math.abs(z) < 4700 ? 8.5 + tRand() * 9.5 : 7.2 + tRand() * 10.5;
       wRatio = 0.56 + tRand() * 0.26;
     } else {
       pal = palJuniper;

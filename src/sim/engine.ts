@@ -26,18 +26,21 @@ import {
   getAutoTimeScale,
   getPeakOverpressurePsi,
   getShockArrivalTime,
+  getVantagePointsForMap,
   getYieldConfig,
   lerp,
+  resolveRecordingCamera,
   smoothstep,
 } from './physics';
 import {
   CasualtySummary,
-  PEOPLE_CATALOG,
   PersonRuntimeState,
   PersonStatus,
   PeopleSystem,
   createPeopleSystem,
+  getPeopleForMap,
 } from './people';
+import { CityFireSummaries, CitySystem, createCitySystem } from './city';
 import { ColoradoTownsSystem, createColoradoTownsSystem } from './coloradoTowns';
 import { HighwaySystem, createHighwaySystem } from './highway';
 import {
@@ -330,6 +333,7 @@ export class TrinityEngine {
   private terrain: TerrainSystem;
   private structures: StructuresSystem;
   private town: TownSystem;
+  private city: CitySystem;
   private highway: HighwaySystem;
   private coloradoTowns: ColoradoTownsSystem;
   private people: PeopleSystem;
@@ -434,6 +438,7 @@ export class TrinityEngine {
     roll: 0,
     hideModel: false,
   };
+  private readonly _cityFires: CityFireSummaries = {};
   private _onHudUpdate: (snap: HudSnapshot) => void;
   private _onFirstInteract?: () => void;
 
@@ -520,6 +525,9 @@ export class TrinityEngine {
 
     this.town = createTownSystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.town.group);
+
+    this.city = createCitySystem(this.activeMapId, initialYieldKt);
+    this.scene.add(this.city.group);
 
     this.highway = createHighwaySystem(this.activeMapId, initialYieldKt);
     this.scene.add(this.highway.group);
@@ -645,6 +653,17 @@ export class TrinityEngine {
     const siY = getTerrainHeight(SITES.co_silverton.x, SITES.co_silverton.z, this.activeMapId);
     const trY = getTerrainHeight(SITES.co_trinidad.x, SITES.co_trinidad.z, this.activeMapId);
 
+    const brY = getTerrainHeight(-210, 34, this.activeMapId);
+    const cPlY = gzY;
+    const cDtY = getTerrainHeight(365, -420, this.activeMapId);
+    const cPkY = getTerrainHeight(520, 520, this.activeMapId);
+    const cMtY = getTerrainHeight(1200, -720, this.activeMapId);
+    const cBrY = getTerrainHeight(-1635, 44, this.activeMapId);
+    const cSeY = getTerrainHeight(2890, 120, this.activeMapId);
+    const cSwY = getTerrainHeight(-2780, 480, this.activeMapId);
+    const cSnY = getTerrainHeight(120, -2900, this.activeMapId);
+    const cSkY = getTerrainHeight(-2950, 2950, this.activeMapId);
+
     return {
       auto: {
         pos: new THREE.Vector3(-82, gzY + 13.5, 98),
@@ -676,6 +695,56 @@ export class TrinityEngine {
         pos: new THREE.Vector3(SITES.ranch.x + 30, rY + 9.5, SITES.ranch.z + 30),
         target: new THREE.Vector3(SITES.ranch.x - 4, rY + 13.8, SITES.ranch.z - 22),
         fov: 40,
+      },
+      valley_bridge: {
+        pos: new THREE.Vector3(-210, brY + 11.0, 34),
+        target: new THREE.Vector3(-295, brY + 16.0, 4),
+        fov: 46,
+      },
+      city_plaza: {
+        pos: new THREE.Vector3(-84, cPlY + 12.0, 116),
+        target: new THREE.Vector3(0, cPlY + 22.0, 0),
+        fov: 48,
+      },
+      city_downtown: {
+        pos: new THREE.Vector3(365, cDtY + 28.0, -420),
+        target: new THREE.Vector3(0, cPlY + 42.0, 0),
+        fov: 50,
+      },
+      city_park: {
+        pos: new THREE.Vector3(520, cPkY + 18.0, 520),
+        target: new THREE.Vector3(80, cPlY + 48.0, 40),
+        fov: 48,
+      },
+      city_midtown: {
+        pos: new THREE.Vector3(1200, cMtY + 22.0, -720),
+        target: new THREE.Vector3(120, cPlY + 58.0, -80),
+        fov: 48,
+      },
+      city_bridge: {
+        pos: new THREE.Vector3(-1635, cBrY + 16.0, 44),
+        target: new THREE.Vector3(-350, cPlY + 55.0, 0),
+        fov: 48,
+      },
+      city_suburbs_e: {
+        pos: new THREE.Vector3(2890, cSeY + 14.0, 120),
+        target: new THREE.Vector3(1200, cPlY + 65.0, 20),
+        fov: 48,
+      },
+      city_suburbs_w: {
+        pos: new THREE.Vector3(-2780, cSwY + 14.0, 480),
+        target: new THREE.Vector3(-800, cPlY + 65.0, 80),
+        fov: 48,
+      },
+      city_suburbs_n: {
+        pos: new THREE.Vector3(120, cSnY + 14.0, -2900),
+        target: new THREE.Vector3(0, cPlY + 70.0, -600),
+        fov: 48,
+      },
+      city_skyline: {
+        pos: new THREE.Vector3(-2950, cSkY + 290.0, 2950),
+        target: new THREE.Vector3(0, cPlY + 75.0, 0),
+        fov: 42,
       },
       highway4k: {
         pos: new THREE.Vector3(-4024, hY + 9.5, -135),
@@ -1122,9 +1191,11 @@ export class TrinityEngine {
       this.possessPerson(this.hoveredPersonId);
       return;
     }
-    let nearest = 'town-messenger';
+    const activePeople = getPeopleForMap(this.activeMapId);
+    const fallbackId = this.activeMapId === 'city' ? 'city-newsstand' : 'town-messenger';
+    let nearest = activePeople[0]?.id ?? fallbackId;
     let distance = Infinity;
-    for (const person of PEOPLE_CATALOG) {
+    for (const person of activePeople) {
       const eye = this.people.getEye(person.id, this._eyePos);
       if (!eye) continue;
       const d = eye.distanceToSquared(this.camera.position);
@@ -1133,8 +1204,8 @@ export class TrinityEngine {
         nearest = person.id;
       }
     }
-    // The shortcut jumps to the town's center when no resident is close to the camera.
-    this.possessPerson(distance > 350 * 350 ? 'town-messenger' : nearest);
+    // The shortcut jumps to the civic center when no resident is close to the camera.
+    this.possessPerson(distance > 350 * 350 ? fallbackId : nearest);
   }
 
   public possessPerson(id: string): void {
@@ -1295,6 +1366,7 @@ export class TrinityEngine {
     this.fire.setYield(yKt);
     this.structures.setYield(yKt);
     this.town.setYield(yKt);
+    this.city.setYield(yKt);
     this.highway.setYield(yKt);
     this.coloradoTowns.setYield(yKt);
 
@@ -1325,6 +1397,7 @@ export class TrinityEngine {
     this.scene.remove(this.people.group);
     this.scene.remove(this.coloradoTowns.group);
     this.scene.remove(this.highway.group);
+    this.scene.remove(this.city.group);
     this.scene.remove(this.town.group);
     this.scene.remove(this.structures.group);
     this.scene.remove(this.terrain.group);
@@ -1335,6 +1408,7 @@ export class TrinityEngine {
     this.people.dispose();
     this.coloradoTowns.dispose();
     this.highway.dispose();
+    this.city.dispose();
     this.town.dispose();
     this.structures.dispose();
     this.terrain.dispose();
@@ -1342,7 +1416,9 @@ export class TrinityEngine {
 
     this.activeMapId = mapId;
     const yKt = getYieldConfig(this.activeYieldId).yieldKt;
-    this.scene.background = new THREE.Color(mapId === 'river_valley' ? 0x0b1721 : 0x0a1120);
+    this.scene.background = new THREE.Color(
+      mapId === 'river_valley' ? 0x0b1721 : mapId === 'city' ? 0x0c0e18 : 0x0a1120
+    );
 
     this.environment = createEnvironmentSystem(mapId);
     this.scene.add(this.environment.group);
@@ -1352,6 +1428,8 @@ export class TrinityEngine {
     this.scene.add(this.structures.group);
     this.town = createTownSystem(mapId, yKt);
     this.scene.add(this.town.group);
+    this.city = createCitySystem(mapId, yKt);
+    this.scene.add(this.city.group);
     this.highway = createHighwaySystem(mapId, yKt);
     this.scene.add(this.highway.group);
     this.coloradoTowns = createColoradoTownsSystem(mapId, yKt);
@@ -1364,6 +1442,9 @@ export class TrinityEngine {
     this.scene.add(this.detonation.group);
 
     this.presets = this.buildPresets();
+    if (!getVantagePointsForMap(mapId).some((vp) => vp.id === this.activeVantage)) {
+      this.activeVantage = 'auto';
+    }
     this.applyPreset(this.activeVantage, true);
     this.lastPipRenderMs = -1000;
     this.pushHud(true);
@@ -1515,7 +1596,8 @@ export class TrinityEngine {
             ? Math.hypot(this.planePos.x, this.planePos.y - BURST_HEIGHT_M, this.planePos.z)
             : Math.hypot(5940, 2400);
         }
-        return Math.hypot(def.pos[0], def.pos[2]);
+        const resolved = resolveRecordingCamera(def, this.activeMapId);
+        return Math.hypot(resolved.pos[0], resolved.pos[2]);
       }
     }
     if (this.flightActive) {
@@ -1537,17 +1619,18 @@ export class TrinityEngine {
     syncRoll: number;
     empBurst: number;
   } {
+    const resolved = resolveRecordingCamera(camDef, this.activeMapId);
     const distM = camDef.isAerial
       ? this.flightActive
         ? Math.hypot(this.planePos.x, this.planePos.y - BURST_HEIGHT_M, this.planePos.z)
         : Math.hypot(5940, 2400)
-      : Math.hypot(camDef.pos[0], camDef.pos[2]);
+      : Math.hypot(resolved.pos[0], resolved.pos[2]);
     const arrivalS = getShockArrivalTime(distM, yieldKt);
     const psi = getPeakOverpressurePsi(distM, yieldKt);
     const engulfed =
       blast.detonated &&
       distM < Math.max(blast.craterRadius * 1.05, blast.earlyFireballRadius * 1.02);
-    const overpressureKill = blast.detonated && this.simTime >= arrivalS + 0.08 && psi > camDef.armorPsi;
+    const overpressureKill = blast.detonated && this.simTime >= arrivalS + 0.08 && psi > resolved.armorPsi;
     const signalLost = engulfed || overpressureKill;
     const empBurst = blast.detonated
       ? Math.exp(-Math.max(0, this.simTime) / 0.14) * clamp(Math.cbrt(yieldKt / 21.0), 0.4, 2.2)
@@ -1567,6 +1650,7 @@ export class TrinityEngine {
     blast: ReturnType<typeof evaluateBlastState>,
     yieldKt: number
   ): void {
+    const resolved = resolveRecordingCamera(camDef, this.activeMapId);
     if (camDef.isAerial) {
       if (this.flightActive) {
         this._recPos.copy(this.planePos);
@@ -1575,20 +1659,20 @@ export class TrinityEngine {
       }
       this._recPos.y -= 2.4;
       this._recTarget.set(
-        camDef.lookAt[0],
-        blast.detonated ? Math.max(camDef.lookAt[1], blast.capCenterY * 0.45) : 120,
-        camDef.lookAt[2]
+        resolved.lookAt[0],
+        blast.detonated ? Math.max(resolved.lookAt[1], blast.capCenterY * 0.45) : 120,
+        resolved.lookAt[2]
       );
     } else {
-      const gy = getTerrainHeight(camDef.pos[0], camDef.pos[2], this.activeMapId);
-      this._recPos.set(camDef.pos[0], gy + camDef.pos[1], camDef.pos[2]);
+      const gy = getTerrainHeight(resolved.pos[0], resolved.pos[2], this.activeMapId);
+      this._recPos.set(resolved.pos[0], gy + resolved.pos[1], resolved.pos[2]);
       const trackLift =
-        camDef.id === 'fastax' || camDef.id === 'jumbo'
+        camDef.id === 'fastax' || (camDef.id === 'jumbo' && this.activeMapId !== 'city')
           ? 0
           : blast.detonated
           ? blast.capCenterY * 0.34
           : 0;
-      this._recTarget.set(camDef.lookAt[0], Math.max(camDef.lookAt[1], trackLift), camDef.lookAt[2]);
+      this._recTarget.set(resolved.lookAt[0], Math.max(resolved.lookAt[1], trackLift), resolved.lookAt[2]);
     }
     const dist = this._recPos.distanceTo(this._recTarget);
     const sig = this.computeRecSignal(camDef, blast, yieldKt);
@@ -1598,7 +1682,7 @@ export class TrinityEngine {
       this._recPos.x += Math.sin(this.wallTime * 54.0) * jolt;
       this._recPos.y += Math.cos(this.wallTime * 47.0) * jolt * 0.8;
     }
-    this.recCamera.fov = camDef.fov;
+    this.recCamera.fov = resolved.fov;
     this.recCamera.aspect = camDef.resW / camDef.resH;
     this.recCamera.near = clamp(dist * 0.008, 0.4, 12.0);
     this.recCamera.far = 520000;
@@ -1811,6 +1895,24 @@ export class TrinityEngine {
       flightOverride
     );
     this.town.update(blast, this.wallTime, dawnProgress, this.fire.getRegionBurnState('town'));
+    if (this.activeMapId === 'city') {
+      this._cityFires.downtown = this.fire.getRegionBurnState('city_downtown');
+      this._cityFires.midtown = this.fire.getRegionBurnState('city_midtown');
+      this._cityFires.industrial = this.fire.getRegionBurnState('city_industrial');
+      this._cityFires.suburbsE = this.fire.getRegionBurnState('city_suburbs_e');
+      this._cityFires.suburbsW = this.fire.getRegionBurnState('city_suburbs_w');
+      this._cityFires.suburbsN = this.fire.getRegionBurnState('city_suburbs_n');
+      this._cityFires.suburbsS = this.fire.getRegionBurnState('city_suburbs_s');
+      this._cityFires.park = this.fire.getRegionBurnState('city_park');
+      this.city.update(
+        blast,
+        this.wallTime,
+        dawnProgress,
+        this.environment.fogWest,
+        this.environment.fogEast,
+        this._cityFires
+      );
+    }
     this.highway.update(blast, this.wallTime, dawnProgress);
     this.coloradoTowns.update(blast, this.wallTime, dawnProgress, [
       this.fire.getRegionBurnState('co_starkville'),
@@ -1848,6 +1950,7 @@ export class TrinityEngine {
     const feedDef = feedId ? RECORDING_CAMERAS.find((c) => c.id === feedId) ?? null : null;
 
     if (feedDef) {
+      const feedResolved = resolveRecordingCamera(feedDef, this.activeMapId);
       if (this.recRT.width !== feedDef.resW || this.recRT.height !== feedDef.resH) {
         this.recRT.setSize(feedDef.resW, feedDef.resH);
       }
@@ -1858,7 +1961,7 @@ export class TrinityEngine {
       this.recQuadMat.uniforms.uExposure.value = clamp(1.04 / (1.0 + recProx * 0.82), 0.42, 1.12);
       this.recQuadMat.uniforms.uStaticLevel.value = sig.staticLevel;
       this.recQuadMat.uniforms.uSyncRoll.value = sig.syncRoll;
-      this.recQuadMat.uniforms.uMonochrome.value = feedDef.monochrome ? 1.0 : 0.0;
+      this.recQuadMat.uniforms.uMonochrome.value = feedResolved.monochrome ? 1.0 : 0.0;
       this.recQuadMat.uniforms.uSignalLost.value = sig.signalLost ? 1.0 : 0.0;
       this.recQuadMat.uniforms.uEmpBurst.value = sig.empBurst;
 
@@ -1936,11 +2039,12 @@ export class TrinityEngine {
       this.simTime < 4.0 &&
       this._proj.set(0, blast.capCenterY, 0).distanceTo(this.camera.position) < blast.capRadius * 0.92;
 
-    const possessed = PEOPLE_CATALOG.find((person) => person.id === this.possessedId);
+    const activePeople = getPeopleForMap(this.activeMapId);
+    const possessed = activePeople.find((person) => person.id === this.possessedId);
     const hovered =
       this.possessedId || this.flightActive
         ? null
-        : PEOPLE_CATALOG.find((person) => person.id === this.hoveredPersonId);
+        : activePeople.find((person) => person.id === this.hoveredPersonId);
     const pStatesList = this.people.getAgentStates();
     const peopleStates: Record<string, PersonRuntimeState> = {};
     for (let i = 0; i < pStatesList.length; i++) {
@@ -2047,6 +2151,7 @@ export class TrinityEngine {
     this.people.dispose();
     this.coloradoTowns.dispose();
     this.highway.dispose();
+    this.city.dispose();
     this.town.dispose();
     this.structures.dispose();
     this.terrain.dispose();

@@ -14,6 +14,7 @@ const SKY_FRAG = /* glsl */ `
   uniform float uWallTime;
   uniform float uDawnProgress;
   uniform float uValleyMode;
+  uniform float uCityMode;
   uniform vec3 uZenithCol;
   uniform vec3 uHorizonWest;
   uniform vec3 uHorizonEast;
@@ -38,6 +39,12 @@ const SKY_FRAG = /* glsl */ `
     float eastness = smoothstep(-0.35, 0.85, dir.x);
     vec3 horizon = mix(uHorizonWest, uHorizonEast, eastness);
 
+    // Faint warm sodium-vapor urban skyglow along the metropolitan horizon before dawn
+    if (uCityMode > 0.5) {
+      float cityGlow = exp(-elev * 13.5) * (1.0 - clamp(uFlashIntensity * 1.8, 0.0, 0.82)) * (1.0 - uDawnProgress * 0.45);
+      horizon += vec3(0.32, 0.19, 0.09) * cityGlow;
+    }
+
     // Crisp dawn solar crest glowing behind the eastern ridge
     vec3 sunDir = normalize(vec3(0.95, 0.06, -0.22));
     float sunDot = max(0.0001, dot(dir, sunDir));
@@ -48,7 +55,8 @@ const SKY_FRAG = /* glsl */ `
     // Mid-sky transition band
     vec3 midDesert = mix(vec3(0.11, 0.17, 0.30), vec3(0.28, 0.25, 0.34), eastness * 0.65 + uDawnProgress * 0.25);
     vec3 midValley = mix(vec3(0.10, 0.20, 0.29), vec3(0.24, 0.31, 0.37), eastness * 0.65 + uDawnProgress * 0.25);
-    vec3 midSky = mix(midDesert, midValley, uValleyMode);
+    vec3 midCity = mix(vec3(0.10, 0.15, 0.27), vec3(0.27, 0.23, 0.31), eastness * 0.65 + uDawnProgress * 0.25);
+    vec3 midSky = mix(mix(midDesert, midValley, uValleyMode), midCity, uCityMode);
     vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.20, elev));
     col = mix(col, uZenithCol, smoothstep(0.16, 0.72, elev));
 
@@ -99,17 +107,19 @@ export interface EnvironmentSystem {
 
 export function createEnvironmentSystem(mapId: MapId = 'desert'): EnvironmentSystem {
   const isValley = mapId === 'river_valley';
+  const isCity = mapId === 'city';
   const group = new THREE.Group();
-  group.name = isValley ? 'ValleyAtmosphere' : 'DesertAtmosphere';
+  group.name = isCity ? 'CityAtmosphere' : isValley ? 'ValleyAtmosphere' : 'DesertAtmosphere';
 
-  const fogWest = new THREE.Color(isValley ? 0x1b2b34 : 0x1f2a3f);
-  const fogEast = new THREE.Color(isValley ? 0x5c584e : 0x7c4b39);
-  const fogZenith = new THREE.Color(isValley ? 0x0a1622 : 0x0b1326);
+  const fogWest = new THREE.Color(isValley ? 0x1b2b34 : isCity ? 0x1e2638 : 0x1f2a3f);
+  const fogEast = new THREE.Color(isValley ? 0x5c584e : isCity ? 0x744d40 : 0x7c4b39);
+  const fogZenith = new THREE.Color(isValley ? 0x0a1622 : isCity ? 0x091122 : 0x0b1326);
 
   const skyUniforms = {
     uWallTime: { value: 0 },
     uDawnProgress: { value: 0 },
     uValleyMode: { value: isValley ? 1.0 : 0.0 },
+    uCityMode: { value: isCity ? 1.0 : 0.0 },
     uZenithCol: { value: fogZenith.clone() },
     uHorizonWest: { value: fogWest.clone() },
     uHorizonEast: { value: fogEast.clone() },
@@ -267,6 +277,10 @@ export function createEnvironmentSystem(mapId: MapId = 'desert'): EnvironmentSys
       _baseZenith.setRGB(0.04 + dawnProgress * 0.03, 0.08 + dawnProgress * 0.05, 0.13 + dawnProgress * 0.06);
       _baseWest.setRGB(0.10 + dawnProgress * 0.05, 0.18 + dawnProgress * 0.07, 0.21 + dawnProgress * 0.07);
       _baseEast.setRGB(0.36 + dawnProgress * 0.16, 0.34 + dawnProgress * 0.13, 0.29 + dawnProgress * 0.08);
+    } else if (isCity) {
+      _baseZenith.setRGB(0.035 + dawnProgress * 0.03, 0.065 + dawnProgress * 0.045, 0.135 + dawnProgress * 0.06);
+      _baseWest.setRGB(0.11 + dawnProgress * 0.05, 0.145 + dawnProgress * 0.055, 0.22 + dawnProgress * 0.06);
+      _baseEast.setRGB(0.44 + dawnProgress * 0.17, 0.28 + dawnProgress * 0.11, 0.22 + dawnProgress * 0.06);
     } else {
       _baseZenith.setRGB(0.04 + dawnProgress * 0.03, 0.07 + dawnProgress * 0.04, 0.14 + dawnProgress * 0.06);
       _baseWest.setRGB(0.11 + dawnProgress * 0.05, 0.15 + dawnProgress * 0.06, 0.23 + dawnProgress * 0.07);

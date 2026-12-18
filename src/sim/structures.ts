@@ -12,6 +12,7 @@ import {
   getShockArrivalTime,
   lerp,
   mulberry32,
+  resolveRecordingCamera,
   smoothstep,
 } from './physics';
 import { getTerrainHeight } from './terrain';
@@ -90,6 +91,7 @@ const STRUCT_FRAG = /* glsl */ `
 
   uniform vec3 uFogHorizonWest;
   uniform vec3 uFogHorizonEast;
+  uniform float uCityMode;
 
   varying vec3 vColor;
   varying vec3 vNormal;
@@ -149,13 +151,15 @@ const STRUCT_FRAG = /* glsl */ `
     if (dS10 < 72.0) {
       lighting += vec3(1.15, 0.78, 0.40) * exp(-pow(max(0.0001, dS10) / 26.0, 1.75)) * 0.88;
     }
-    float dRanch = length(vWorldPos.xz - vec2(1420.0, 2888.0));
-    if (dRanch < 52.0) {
-      lighting += vec3(1.1, 0.72, 0.34) * exp(-pow(max(0.0001, dRanch) / 22.0, 1.75)) * 0.62;
-    }
-    float dJumbo = length(vWorldPos.xz - vec2(-518.0, -518.0));
-    if (dJumbo < 48.0) {
-      lighting += vec3(1.15, 0.80, 0.42) * exp(-pow(max(0.0001, dJumbo) / 20.0, 1.75)) * 0.72 * (1.0 - smoothstep(0.95, 1.15, uTime));
+    if (uCityMode < 0.5) {
+      float dRanch = length(vWorldPos.xz - vec2(1420.0, 2888.0));
+      if (dRanch < 52.0) {
+        lighting += vec3(1.1, 0.72, 0.34) * exp(-pow(max(0.0001, dRanch) / 22.0, 1.75)) * 0.62;
+      }
+      float dJumbo = length(vWorldPos.xz - vec2(-518.0, -518.0));
+      if (dJumbo < 48.0) {
+        lighting += vec3(1.15, 0.80, 0.42) * exp(-pow(max(0.0001, dJumbo) / 20.0, 1.75)) * 0.72 * (1.0 - smoothstep(0.95, 1.15, uTime));
+      }
     }
 
     vec3 col = albedo * lighting + vec3(1.0, 0.92, 0.76) * ablateGlow;
@@ -348,6 +352,7 @@ export function createStructuresSystem(
     uVioletGlow: { value: 0.0 },
     uFogHorizonWest: { value: new THREE.Color(0x1f283a) },
     uFogHorizonEast: { value: new THREE.Color(0x6e4738) },
+    uCityMode: { value: mapId === 'city' ? 1.0 : 0.0 },
   };
 
   const structMat = new THREE.ShaderMaterial({
@@ -867,421 +872,447 @@ export function createStructuresSystem(
   const poleGeo = poleVB.build();
 
   const poles: PoleEntry[] = [];
-  const addPole = (x: number, z: number, yaw = 0) => {
-    const r = Math.hypot(x, z);
-    const pg = new THREE.Group();
-    pg.position.set(x, getTerrainHeight(x, z, mapId) - 0.1, z);
-    pg.rotation.y = yaw;
-    const m = new THREE.Mesh(poleGeo, r < 240 ? ablateMat : structMat);
-    pg.add(m);
-    group.add(pg);
-    const pPsi = getPeakOverpressurePsi(r, activeYieldKt);
-    poles.push({
-      group: pg,
-      distM: r,
-      arrivalS: getShockArrivalTime(r, activeYieldKt),
-      dirX: x / Math.max(1, r),
-      dirZ: z / Math.max(1, r),
-      snapStrength: clamp(Math.log10(Math.max(0.2, pPsi / 1.4)) * 0.85, 0.1, 1.0),
-      vaporized: r < 225,
-    });
-  };
-  // South line along main road (extended toward Relay & S-10000)
-  for (let d = 95; d <= 4400; d += 140) addPole(7.5, d, 0);
-  // North line along main road toward North Rail Siding
-  for (let d = 140; d <= 4400; d += 160) addPole(-7.5, -d, 0);
-  // West line toward West Highway Truck Stop
-  for (let d = 110; d <= 4200; d += 160) addPole(-d, 7.5, Math.PI / 2);
-  // SE line toward Test Sheds
-  for (let d = 240; d <= 1180; d += 160) addPole(d * 0.707 + 7, d * 0.707 - 7, Math.PI / 4);
+  if (mapId !== 'city') {
+    const addPole = (x: number, z: number, yaw = 0) => {
+      const r = Math.hypot(x, z);
+      const pg = new THREE.Group();
+      pg.position.set(x, getTerrainHeight(x, z, mapId) - 0.1, z);
+      pg.rotation.y = yaw;
+      const m = new THREE.Mesh(poleGeo, r < 240 ? ablateMat : structMat);
+      pg.add(m);
+      group.add(pg);
+      const pPsi = getPeakOverpressurePsi(r, activeYieldKt);
+      poles.push({
+        group: pg,
+        distM: r,
+        arrivalS: getShockArrivalTime(r, activeYieldKt),
+        dirX: x / Math.max(1, r),
+        dirZ: z / Math.max(1, r),
+        snapStrength: clamp(Math.log10(Math.max(0.2, pPsi / 1.4)) * 0.85, 0.1, 1.0),
+        vaporized: r < 225,
+      });
+    };
+    // South line along main road (extended toward Relay & S-10000)
+    for (let d = 95; d <= 4400; d += 140) addPole(7.5, d, 0);
+    // North line along main road toward North Rail Siding
+    for (let d = 140; d <= 4400; d += 160) addPole(-7.5, -d, 0);
+    // West line toward West Highway Truck Stop
+    for (let d = 110; d <= 4200; d += 160) addPole(-d, 7.5, Math.PI / 2);
+    // SE line toward Test Sheds
+    for (let d = 240; d <= 1180; d += 160) addPole(d * 0.707 + 7, d * 0.707 - 7, Math.PI / 4);
+  }
 
   // =========================================================================
   // 3. "JUMBO" 214-TON FORGED STEEL VESSEL & COLLAPSIBLE GANTRY (732 m NW)
   // =========================================================================
   const jx = SITES.jumbo.x;
   const jz = SITES.jumbo.z;
-  const jy = getTerrainHeight(jx, jz, mapId) + 0.14;
-  const jumboRoot = new THREE.Group();
-  jumboRoot.position.set(jx, jy, jz);
-  group.add(jumboRoot);
-
-  // Concrete saddle pad
-  const jPadVB = new VoxelBuilder(301);
-  jPadVB.addCentered(0, -0.5, 0, 12.5, 0.9, 12.5, 0x827d74, 0.04);
-  jPadVB.addCentered(0, 0.4, 0, 4.8, 0.9, 4.8, 0x706c65, 0.04);
-  jumboRoot.add(new THREE.Mesh(jPadVB.build(), structMat));
-
-  // Jumbo vessel itself (survives intact upright!)
-  const jVesselVB = new VoxelBuilder(302);
-  const steelJumbo = [0x4c555d, 0x5c666f, 0x434b53, 0x667079];
-  jVesselVB.addCylinder(0, 2.2, 0, 1.95, 5.8, 0.42, steelJumbo, false);
-  // Heavy riveted hemispherical end caps
-  jVesselVB.addSphere(0, 2.35, 0, 1.9, 0.42, steelJumbo);
-  jVesselVB.addSphere(0, 7.9, 0, 1.9, 0.42, steelJumbo);
-  // Thick banded forged-steel reinforcing rings
-  for (const ry of [3.2, 5.1, 7.0]) {
-    jVesselVB.addCylinder(0, ry, 0, 2.15, 0.44, 0.42, [0x6e7881, 0x5a636b], true, 0.48);
-  }
-  const jumboVessel = new THREE.Mesh(jVesselVB.build(), structMat);
-  jumboRoot.add(jumboVessel);
-
-  // Heavy 14.5 m steel gantry tower (collapses violently outward at t = 1.00 s!)
-  const jGantryVB = new VoxelBuilder(303);
-  const rustSteel = 0x6b5848;
-  const rustDark = 0x504237;
-  const gh = 4.6;
-  for (const [sx, sz] of corners) {
-    jGantryVB.addCentered(sx * gh, 0.4, sz * gh, 0.68, 13.8, 0.68, rustSteel, 0.05);
-    // Diagonal gussets
-    jGantryVB.addVoxelLine(sx * gh, 0.8, sz * gh, sx * gh, 7.2, -sz * gh, 0.28, rustDark, 0.85);
-    jGantryVB.addVoxelLine(sx * gh, 7.2, sz * gh, -sx * gh, 13.4, sz * gh, 0.28, rustDark, 0.85);
-  }
-  // Top overhead bridge girder & hoist
-  jGantryVB.addCentered(0, 13.8, -gh, 10.2, 0.95, 0.88, rustSteel, 0.04);
-  jGantryVB.addCentered(0, 13.8, gh, 10.2, 0.95, 0.88, rustSteel, 0.04);
-  jGantryVB.addCentered(-gh, 13.8, 0, 0.88, 0.95, 10.2, rustSteel, 0.04);
-  jGantryVB.addCentered(gh, 13.8, 0, 0.88, 0.95, 10.2, rustSteel, 0.04);
-  jGantryVB.addCentered(0, 14.1, 0, 1.4, 1.15, 9.6, 0x444b52, 0.04);
-  const jumboGantry = new THREE.Mesh(jGantryVB.build(), structMat);
-  jumboRoot.add(jumboGantry);
-
-  // Side wooden/corrugated tool shack (shatters at t = 1.00 s)
-  const jShackVB = new VoxelBuilder(304);
-  jShackVB.addVoxelWall(-11.5, 0, 2.5, 4.4, 2.9, 5.2, 0.48, [0x927c60, 0x7f6b52, 0xa18a6d]);
-  jShackVB.addCentered(-9.3, 2.9, 5.1, 5.0, 0.34, 5.8, 0x5d646b, 0.04);
-  // Rigging warehouse & transport crane shed
-  addGableBuilding(jShackVB, -18.5, 0, -13.5, 11.5, 4.2, 7.2, [0x6e757c, 0x5e656c, 0x7c838a], [0x4c5258, 0x41464b], 0.65, { roofSteps: 5 });
-  // Generator shed & steel fuel drums
-  addGableBuilding(jShackVB, 15.0, 0, 12.0, 7.2, 3.1, 5.2, [0x968166, 0x836f56], [0x545b62, 0x484e54], 0.58, { roofSteps: 4 });
-  for (let i = 0; i < 4; i++) {
-    jShackVB.addCylinder(10.5 + i * 1.15, 0, 14.5, 0.45, 1.15, 0.25, [0x4d5a42, 0x6f4d3b], false);
-  }
-  const jumboShack = new THREE.Mesh(jShackVB.build(), structMat);
-  jumboRoot.add(jumboShack);
-
-  // Heavy surviving concrete instrument pillbox & parked Jeep / flatbed trailer
-  const jBunkVB = new VoxelBuilder(305);
-  jBunkVB.addVoxelWall(12.0, 0, -18.0, 8.6, 2.8, 6.8, 0.65, [0x827e75, 0x736f67, 0x8e8980]);
-  jBunkVB.addCentered(16.3, 2.8, -14.6, 9.6, 0.8, 7.8, 0x857462, 0.05);
-  jBunkVB.addCentered(16.3, 1.5, -11.15, 3.8, 0.52, 0.28, 0x161b20, 0.01);
-  // Heavy transport flatbed trailer
-  jBunkVB.addCentered(-14.5, 0.72, 16.0, 3.4, 0.45, 9.2, 0x4a5056, 0.04);
-  for (const tz of [12.5, 14.0, 18.2, 19.6]) {
-    jBunkVB.addCentered(-16.0, 0, tz, 0.45, 0.92, 0.92, 0x1b1d1f, 0.02);
-    jBunkVB.addCentered(-13.0, 0, tz, 0.45, 0.92, 0.92, 0x1b1d1f, 0.02);
-  }
-  addWillysJeep(jBunkVB, 4.5, 0, -16.5, 'S');
-  addCargoTruck(jBunkVB, -14.0, 0, -4.0, 'E');
-  jBunkVB.addCylinder(8.0, 0, -9.0, 0.85, 1.1, 0.28, [0x7e674c, 0x26282b]);
-  jumboRoot.add(new THREE.Mesh(jBunkVB.build(), structMat));
-
-  // Small work lantern on Jumbo gantry (extinguished on blast)
-  const jumboLantern = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.45), warmWindowMat);
-  jumboLantern.position.set(gh, 8.8, -gh);
-  jumboRoot.add(jumboLantern);
-
   const jOutX = jx / SITES.jumbo.distanceM;
   const jOutZ = jz / SITES.jumbo.distanceM;
-  spawnDebrisCluster(
-    jx, jy + 7.5, jz, jy, 260, jOutX, jOutZ,
-    22, 68, 8, 32, 10.5, 0.45, 1.75,
-    [0x6b5848, 0x504237, 0x444b52, 0x927c60, 0x5d646b],
-    SITES.jumbo.distanceM, 0.25, 3.5
-  );
+  let jumboRoot: THREE.Group | null = null;
+  let jumboVessel: THREE.Mesh | null = null;
+  let jumboGantry: THREE.Mesh | null = null;
+  let jumboShack: THREE.Mesh | null = null;
+  let jumboLantern: THREE.Mesh | null = null;
 
-  // =========================================================================
-  // 4. BLAST-EFFECT TEST SHEDS & WWII ARMY TRUCK (1,200 m SE)
-  // =========================================================================
   const sx = SITES.sheds.x;
   const sz = SITES.sheds.z;
-  const sy = getTerrainHeight(sx, sz, mapId) + 0.14;
-  const shedsRoot = new THREE.Group();
-  shedsRoot.position.set(sx, sy, sz);
-  group.add(shedsRoot);
-
-  // Foundation slabs & sandbag wall (survive)
-  const sBaseVB = new VoxelBuilder(401);
-  sBaseVB.addCentered(0, -0.3, 0, 9.2, 0.65, 7.2, 0x847f76, 0.04);
-  sBaseVB.addCentered(-11.5, -0.3, 6.5, 8.2, 0.6, 5.8, 0x7e7971, 0.04);
-  sBaseVB.addVoxelWall(10.0, 0, -5.0, 1.2, 1.8, 6.4, 0.45, [0xa7967a, 0x96856a, 0xb2a186]); // sandbags
-  shedsRoot.add(new THREE.Mesh(sBaseVB.build(), structMat));
-
-  // Timber clapboard instrumentation house walls
-  const sHouseWallsVB = new VoxelBuilder(402);
-  const woodTan = [0xa88f6c, 0x967e5d, 0xb59c78, 0x8d7556];
-  sHouseWallsVB.addVoxelWall(-4.2, 0.35, -3.2, 8.4, 3.6, 0.35, 0.45, woodTan);
-  sHouseWallsVB.addVoxelWall(-4.2, 0.35, 2.85, 8.4, 3.6, 0.35, 0.45, woodTan);
-  sHouseWallsVB.addVoxelWall(-4.2, 0.35, -2.85, 0.35, 3.6, 5.7, 0.45, woodTan);
-  sHouseWallsVB.addVoxelWall(3.85, 0.35, -2.85, 0.35, 3.6, 5.7, 0.45, woodTan);
-  // Dark window frames
-  sHouseWallsVB.addCentered(-2.1, 1.6, 3.05, 1.4, 1.3, 0.25, 0x1a222a, 0.02);
-  sHouseWallsVB.addCentered(2.1, 1.6, 3.05, 1.4, 1.3, 0.25, 0x1a222a, 0.02);
-  sHouseWallsVB.addCentered(0, 0.35, 3.05, 1.2, 2.4, 0.25, 0x4f3d2b, 0.03);
-  const shedsWalls = new THREE.Mesh(sHouseWallsVB.build(), structMat);
-  shedsRoot.add(shedsWalls);
-
-  // Stepped gabled roof (lifts & flips off at t = 2.20 s!)
-  const sRoofVB = new VoxelBuilder(403);
-  for (let step = 0; step < 7; step++) {
-    const rw = 9.4;
-    const rd = 7.4 - step * 0.98;
-    if (rd <= 0.3) break;
-    sRoofVB.addCentered(0, 3.9 + step * 0.34, 0, rw, 0.36, rd, step % 2 === 0 ? 0x5c646c : 0x6c747c, 0.04);
-  }
-  const shedsRoof = new THREE.Mesh(sRoofVB.build(), structMat);
-  shedsRoot.add(shedsRoof);
-
-  // Curved stepped Quonset hut
-  const sQuonVB = new VoxelBuilder(404);
-  for (let i = 0; i <= 10; i++) {
-    const ang = (i / 10) * Math.PI;
-    const qz = 6.5 + Math.cos(ang) * 2.55;
-    const qy = 0.3 + Math.sin(ang) * 2.85;
-    sQuonVB.addCentered(-11.5, qy, qz, 7.6, 0.42, 0.56, i % 2 === 0 ? 0x626a72 : 0x535a61, 0.04);
-  }
-  sQuonVB.addVoxelWall(-15.3, 0.3, 4.2, 0.35, 2.6, 4.6, 0.45, [0x585f66, 0x4b5258]);
-  sQuonVB.addVoxelWall(-7.7, 0.3, 4.2, 0.35, 2.6, 4.6, 0.45, [0x585f66, 0x4b5258]);
-  const shedsQuonset = new THREE.Mesh(sQuonVB.build(), structMat);
-  shedsRoot.add(shedsQuonset);
-
-  // Brick blast-test wall
-  const sBrickVB = new VoxelBuilder(405);
-  sBrickVB.addVoxelWall(11.0, 0, 4.0, 0.65, 5.8, 5.2, 0.45, [0x924d3b, 0x824232, 0xa25946, 0x763b2d]);
-  const shedsBrickWall = new THREE.Mesh(sBrickVB.build(), structMat);
-  shedsRoot.add(shedsBrickWall);
-
-  // Parked WWII 2.5-ton CCKW Army Truck (skids & rolls sideways on impact!)
-  const sTruckVB = new VoxelBuilder(406);
-  const od = 0x4c563f;
-  const odD = 0x3b4331;
-  // 6 heavy tires
-  for (const tz of [-2.2, 0.85, 2.15]) {
-    sTruckVB.addCentered(-1.05, 0, tz, 0.46, 0.96, 0.96, 0x1a1c1e, 0.02);
-    sTruckVB.addCentered(1.05, 0, tz, 0.46, 0.96, 0.96, 0x1a1c1e, 0.02);
-  }
-  sTruckVB.addCentered(0, 0.56, 0, 2.1, 0.68, 6.2, odD, 0.04);
-  sTruckVB.addCentered(0, 1.24, -2.05, 1.9, 0.85, 1.7, od, 0.04); // hood
-  sTruckVB.addCentered(0, 1.24, -0.75, 2.0, 1.48, 1.25, od, 0.04); // cab
-  sTruckVB.addCentered(0, 1.98, -1.35, 1.65, 0.56, 0.16, 0x202b34, 0.02); // windshield
-  sTruckVB.addCentered(0, 1.24, 1.45, 2.2, 0.76, 3.6, od, 0.04); // cargo bed
-  const shedsTruck = new THREE.Mesh(sTruckVB.build(), structMat);
-  shedsTruck.position.set(1.5, 0, -10.5);
-  shedsTruck.rotation.y = 0.65;
-  shedsRoot.add(shedsTruck);
-
-  // Canvas canopy (rips off truck separately!)
-  const sCanopyVB = new VoxelBuilder(407);
-  sCanopyVB.addCentered(0, 2.0, 1.45, 2.25, 1.25, 3.55, 0x6f6c53, 0.05);
-  const shedsCanopy = new THREE.Mesh(sCanopyVB.build(), structMat);
-  shedsCanopy.position.copy(shedsTruck.position);
-  shedsCanopy.rotation.copy(shedsTruck.rotation);
-  shedsRoot.add(shedsCanopy);
-
-  // Nearby Willys Jeep
-  const sJeepVB = new VoxelBuilder(408);
-  addWillysJeep(sJeepVB, -9.5, 0, -8.5, 'E');
-  const shedsJeep = new THREE.Mesh(sJeepVB.build(), structMat);
-  shedsRoot.add(shedsJeep);
-
-  // Additional Test-Yard buildings!
-  // 2-story timber framing test house positioned cleanly on left flank (collapses violently outward at 2.23 s!)
-  const sTwoStoryVB = new VoxelBuilder(409);
-  addGableBuilding(sTwoStoryVB, -6.5, 0, 18.0, 9.2, 6.2, 7.6, [0xb09878, 0x9d8667, 0xbc9f7f], [0x615044, 0x52443a], 0.65, {
-    roofSteps: 6, chimney: true, porchSide: 'N',
-  });
-  const shedsTwoStory = new THREE.Mesh(sTwoStoryVB.build(), structMat);
-  shedsRoot.add(shedsTwoStory);
-
-  // Second Quonset hut & cinderblock garage + brick test garage + extra 2.5t truck
-  const sExtrasVB = new VoxelBuilder(410);
-  addQuonsetHut(sExtrasVB, -18.5, 0, -15.5, 10.5, 3.1, false);
-  addGableBuilding(sExtrasVB, -22.0, 0, 16.0, 8.8, 3.6, 6.8, [0x88847c, 0x7a766e, 0x949088], [0x545b62, 0x484e54], 0.62, { roofSteps: 4 });
-  addGableBuilding(sExtrasVB, 14.0, 0, 10.5, 9.6, 3.5, 6.4, [0x8c4e3c, 0x7b4232, 0x9b5a46], [0x4c5258, 0x40454b], 0.62, { roofSteps: 4, chimney: true });
-  addWaterTower(sExtrasVB, 13.5, 0, 23.0, 7.5, 2.2, 3.4);
-  addCargoTruck(sExtrasVB, -18.0, 0, 4.0, 'N');
-  // 15 m steel telemetry mast
-  sExtrasVB.addCentered(18.0, 0, -6.0, 0.45, 15.0, 0.45, 0x6b737b, 0.03);
-  sExtrasVB.addCentered(18.0, 13.2, -6.0, 3.6, 0.18, 0.18, 0x8a939c, 0.02);
-  shedsRoot.add(new THREE.Mesh(sExtrasVB.build(), structMat));
-
-  // Tall wooden camera/observation tower (11 m, leans hard on impact!)
-  const sObsTowerVB = new VoxelBuilder(411);
-  const otx = 22.0, otz = -14.5;
-  for (const [cx, cz] of corners) {
-    sObsTowerVB.addVoxelLine(otx + cx * 2.1, 0, otz + cz * 2.1, otx + cx * 1.15, 8.6, otz + cz * 1.15, 0.28, 0x6b543c, 0.8);
-  }
-  for (const ty of [2.8, 5.6, 8.4]) {
-    const h = lerp(2.1, 1.15, ty / 8.6);
-    for (let c = 0; c < 4; c++) {
-      const [ax, az] = corners[c];
-      const [bx, bz] = corners[(c + 1) % 4];
-      sObsTowerVB.addVoxelLine(otx + ax * h, ty, otz + az * h, otx + bx * h, ty, otz + bz * h, 0.2, 0x5c4732);
-    }
-  }
-  sObsTowerVB.addCentered(otx, 8.6, otz, 3.4, 0.34, 3.4, 0x6b553f, 0.04);
-  sObsTowerVB.addCentered(otx, 8.94, otz, 2.8, 2.4, 2.8, 0x8f795c, 0.04);
-  sObsTowerVB.addCentered(otx, 11.34, otz, 3.8, 0.35, 3.8, 0x4f555c, 0.04);
-  const shedsObsTower = new THREE.Mesh(sObsTowerVB.build(), structMat);
-  shedsRoot.add(shedsObsTower);
-
   const sOutX = sx / SITES.sheds.distanceM;
   const sOutZ = sz / SITES.sheds.distanceM;
-  spawnDebrisCluster(
-    sx, sy + 2.6, sz, sy, 380, sOutX, sOutZ,
-    18, 56, 5, 24, 11.5, 0.38, 1.6,
-    [0xa88f6c, 0x967e5d, 0x5c646c, 0x924d3b, 0x6f6c53, 0x4f3d2b],
-    SITES.sheds.distanceM, 0.22, 3.0
-  );
-  spawnDebrisCluster(
-    sx - 11.5, sy + 2.0, sz + 6.5, sy, 120, sOutX, sOutZ,
-    14, 42, 4, 18, 6.5, 0.4, 1.35,
-    [0x626a72, 0x535a61, 0x7b838a],
-    SITES.sheds.distanceM, 0.2, 3.5
-  );
-  spawnDebrisCluster(
-    sx - 6.5, sy + 4.0, sz + 18.0, sy, 180, sOutX, sOutZ,
-    16, 48, 6, 22, 9.5, 0.42, 1.45,
-    [0xb09878, 0x9d8667, 0x615044, 0x52443a],
-    SITES.sheds.distanceM, 0.22, 3.5
-  );
+  let shedsRoot: THREE.Group | null = null;
+  let shedsWalls: THREE.Mesh | null = null;
+  let shedsRoof: THREE.Mesh | null = null;
+  let shedsQuonset: THREE.Mesh | null = null;
+  let shedsBrickWall: THREE.Mesh | null = null;
+  let shedsTruck: THREE.Mesh | null = null;
+  let shedsCanopy: THREE.Mesh | null = null;
+  let shedsTwoStory: THREE.Mesh | null = null;
+  let shedsObsTower: THREE.Mesh | null = null;
 
-  // =========================================================================
-  // 5. McDONALD RANCH HOUSE & AEROMOTOR WINDMILL (3,218 m SSE)
-  // =========================================================================
   const rx = SITES.ranch.x;
   const rz = SITES.ranch.z;
-  const ry = getTerrainHeight(rx, rz, mapId) + 0.14;
-  const ranchRoot = new THREE.Group();
-  ranchRoot.position.set(rx, ry, rz);
-  group.add(ranchRoot);
-
-  const rHouseVB = new VoxelBuilder(501);
-  const adobe = [0xb69a78, 0xa48867, 0xc3a98a, 0x997e5f];
-  // Main stone/adobe farmhouse (14 m x 10.5 m x 4.2 m)
-  rHouseVB.addVoxelWall(-7.0, 0, -5.2, 14.0, 4.2, 10.4, 0.65, adobe);
-  // Hipped pitched roof
-  for (let step = 0; step < 6; step++) {
-    rHouseVB.addCentered(0, 4.2 + step * 0.42, 0, 15.2 - step * 1.4, 0.44, 11.6 - step * 1.4, step % 2 === 0 ? 0x645244 : 0x56463a, 0.04);
-  }
-  // Brick chimney
-  rHouseVB.addVoxelWall(2.6, 5.8, -1.8, 1.2, 2.8, 1.2, 0.4, [0x8e4c3a, 0x7c4030]);
-  // Shaded west/south front porch & timber columns
-  rHouseVB.addCentered(0, 0, 6.8, 12.6, 0.35, 3.2, 0x78614c, 0.04);
-  rHouseVB.addCentered(0, 3.15, 6.8, 13.0, 0.32, 3.5, 0x5c4b3e, 0.04);
-  for (const px of [-5.8, -2.0, 2.0, 5.8]) {
-    rHouseVB.addCentered(px, 0.35, 8.1, 0.28, 2.85, 0.28, 0x66503c, 0.03);
-  }
-  // Window recesses
-  for (const wx of [-4.2, 0.0, 4.2]) {
-    rHouseVB.addCentered(wx, 1.65, 5.25, 1.45, 1.55, 0.25, 0x182028, 0.02);
-    rHouseVB.addCentered(wx, 1.65, -5.25, 1.45, 1.55, 0.25, 0x182028, 0.02);
-  }
-  rHouseVB.addCentered(-7.05, 1.65, -1.5, 0.25, 1.55, 1.45, 0x182028, 0.02);
-  rHouseVB.addCentered(-7.05, 1.65, 2.0, 0.25, 1.55, 1.45, 0x182028, 0.02);
-
-  // Detached stone icehouse / barn
-  rHouseVB.addVoxelWall(12.5, 0, -4.5, 6.4, 3.4, 5.6, 0.58, [0x9f876b, 0x8e775d, 0xab9275]);
-  for (let step = 0; step < 4; step++) {
-    rHouseVB.addCentered(15.7, 3.4 + step * 0.36, -1.7, 7.2 - step * 0.6, 0.38, 6.4 - step * 1.1, 0x5c4c40, 0.04);
-  }
-
-  // Wide galvanized circular water stock tank (scientists' swimming pool!)
-  rHouseVB.addCylinder(-13.5, 0, -3.5, 3.8, 1.9, 0.45, [0x889198, 0x778087, 0x969fa6], true, 0.45);
-  rHouseVB.addCylinder(-13.5, 0, -3.5, 3.35, 1.45, 0.55, [0x26444b, 0x2f5159, 0x203b41], false);
-
-  // Aeromotor Windmill lattice tower (11.5 m tall)
-  const wx = -15.5;
-  const wz = 4.2;
-  for (const [cx, cz] of corners) {
-    rHouseVB.addVoxelLine(wx + cx * 1.4, 0, wz + cz * 1.4, wx + cx * 0.35, 11.4, wz + cz * 0.35, 0.18, 0x767f87, 0.85);
-  }
-  for (let ty = 2.4; ty <= 10.2; ty += 2.6) {
-    const h = lerp(1.4, 0.35, ty / 11.4);
-    for (let c = 0; c < 4; c++) {
-      const [ax, az] = corners[c];
-      const [bx, bz] = corners[(c + 1) % 4];
-      rHouseVB.addVoxelLine(wx + ax * h, ty, wz + az * h, wx + bx * h, ty, wz + bz * h, 0.12, 0x616970);
-    }
-  }
-  // Split-rail wooden corral fences
-  for (let fx = -20; fx <= 22; fx += 3.5) {
-    rHouseVB.addCentered(fx, 0, -13.5, 0.24, 1.45, 0.24, 0x6b5642, 0.04);
-  }
-  rHouseVB.addCentered(1, 0.65, -13.5, 42, 0.16, 0.14, 0x78614b, 0.03);
-  rHouseVB.addCentered(1, 1.18, -13.5, 42, 0.16, 0.14, 0x78614b, 0.03);
-
-  // Long timber bunkhouse / barracks shed
-  addGableBuilding(rHouseVB, -26.0, 0, -13.0, 16.5, 3.4, 6.2, [0x9e8566, 0x8b7457, 0xaa9171], [0x585049, 0x4a433d], 0.65, {
-    roofSteps: 5, chimney: true, porchSide: 'S', parent: ranchRoot, winMat: warmWindowMat,
-  });
-  // Open-sided hay barn & equipment lean-to
-  addGableBuilding(rHouseVB, 19.5, 0, 16.5, 11.8, 4.4, 8.2, [0x8c7154, 0x7b6349, 0x997d5e], [0x5c4f46, 0x4f433b], 0.68, { roofSteps: 6 });
-  // Stone smokehouse / well house & carriage garage
-  addGableBuilding(rHouseVB, -24.5, 0, 13.5, 5.4, 2.9, 5.0, [0xa68e71, 0x947d62], [0x5c4e42, 0x4f4238], 0.56, {
-    roofSteps: 4, chimney: true,
-  });
-  addGableBuilding(rHouseVB, 26.5, 0, -12.5, 9.5, 3.5, 6.4, [0x9e8769, 0x8b765b], [0x565c62, 0x484e54], 0.62, { roofSteps: 4 });
-  addGableBuilding(rHouseVB, 2.0, 0, -21.0, 8.2, 3.2, 5.6, [0xb09675, 0x9d8464], [0x5c4c40, 0x4f4036], 0.6, { roofSteps: 4 });
-  // Windmill pump house & cattle shelter + haystacks
-  addGableBuilding(rHouseVB, -15.5, 0, 8.8, 3.6, 2.4, 3.4, [0x9b8265, 0x887054], [0x585f66], 0.48, { roofSteps: 3 });
-  addGableBuilding(rHouseVB, -10.5, 0, -19.5, 9.2, 3.0, 5.4, [0x8b7153, 0x7a6248], [0x5c4c40], 0.6, { roofSteps: 4 });
-  rHouseVB.addCentered(-18.5, 0, -20.0, 3.2, 2.1, 2.4, 0xb89c5e, 0.06);
-  rHouseVB.addCentered(-22.2, 0, -19.6, 2.8, 1.8, 2.2, 0xab8f52, 0.06);
-  // Second & third parked vehicles
-  addWillysJeep(rHouseVB, 19.0, 0, -11.0, 'W');
-  addWillysJeep(rHouseVB, 7.5, 0, 12.0, 'N');
-  addCargoTruck(rHouseVB, 11.5, 0, 15.0, 'W');
-
-  // Map-appropriate ranch trees (pines in river valley, cottonwoods in desert)
-  const treeCoords: Array<[number, number, number]> = [
-    [-11.5, 11.0, 1.0],
-    [12.5, 9.5, 1.15],
-    [20.5, 2.0, 0.9],
-  ];
-  for (const [tx, tz, sc] of treeCoords) {
-    if (mapId === 'river_valley') {
-      rHouseVB.addCentered(tx, 0, tz, 0.6 * sc, 5.0 * sc, 0.6 * sc, 0x4b3828, 0.05);
-      for (let tier = 0; tier < 4; tier++) {
-        rHouseVB.addCylinder(tx, (2.6 + tier * 1.75) * sc, tz, (2.5 - tier * 0.45) * sc, 1.3 * sc, 0.62, [0x243b24, 0x2b462b], false);
-      }
-    } else {
-      rHouseVB.addCentered(tx, 0, tz, 0.72 * sc, 4.4 * sc, 0.72 * sc, 0x564638, 0.05);
-      rHouseVB.addSphere(tx, 5.6 * sc, tz, 2.7 * sc, 0.72, [0x4c5d3a, 0x596b44, 0x3e4d30, 0x64754d], 0.06);
-      rHouseVB.addSphere(tx + 1.2 * sc, 4.8 * sc, tz - 0.8 * sc, 1.8 * sc, 0.68, [0x4c5d3a, 0x596b44, 0x3e4d30], 0.06);
-    }
-  }
-  const ranchStructures = new THREE.Mesh(rHouseVB.build(), structMat);
-  ranchRoot.add(ranchStructures);
-
-  // Spinning windmill turbine wheel
-  const wheelVB = new VoxelBuilder(502);
-  wheelVB.addCentered(0, -0.2, 0, 0.45, 0.45, 0.45, 0x4b5258);
-  for (let b = 0; b < 8; b++) {
-    const a = (b / 8) * Math.PI * 2;
-    wheelVB.addVoxelLine(0, 0, 0, Math.cos(a) * 2.1, Math.sin(a) * 2.1, 0, 0.24, 0x9aa4ac, 0.78);
-  }
-  wheelVB.addCentered(0, -0.1, 1.8, 0.14, 1.25, 2.6, 0x8b4a3a, 0.03);
-  const windmillWheel = new THREE.Group();
-  windmillWheel.position.set(wx, 11.6, wz);
-  windmillWheel.add(new THREE.Mesh(wheelVB.build(), structMat));
-  ranchRoot.add(windmillWheel);
-
-  // Warm lit assembly-room window (master bedroom)
-  const ranchLitWindow = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.4, 0.18), warmWindowMat);
-  ranchLitWindow.position.set(-4.2, 2.4, 5.32);
-  ranchRoot.add(ranchLitWindow);
-  const ranchLitWindowW = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.4, 1.3), warmWindowMat);
-  ranchLitWindowW.position.set(-7.12, 2.4, 2.0);
-  ranchRoot.add(ranchLitWindowW);
-
   const rOutX = rx / SITES.ranch.distanceM;
   const rOutZ = rz / SITES.ranch.distanceM;
-  spawnDebrisCluster(
-    rx, ry + 2.4, rz, ry, 160, rOutX, rOutZ,
-    6, 22, 2, 10, 12.0, 0.22, 0.58,
-    [0xc5dce6, 0x9bb7c4, 0x8e4c3a, 0xb69a78],
-    SITES.ranch.distanceM, 0.15, 0.65
-  );
+  let ranchRoot: THREE.Group | null = null;
+  let ranchStructures: THREE.Mesh | null = null;
+  let windmillWheel: THREE.Group | null = null;
+  let ranchLitWindow: THREE.Mesh | null = null;
+  let ranchLitWindowW: THREE.Mesh | null = null;
+
+  if (mapId !== 'city') {
+    const jy = getTerrainHeight(jx, jz, mapId) + 0.14;
+    jumboRoot = new THREE.Group();
+    jumboRoot.position.set(jx, jy, jz);
+    group.add(jumboRoot);
+
+    // Concrete saddle pad
+    const jPadVB = new VoxelBuilder(301);
+    jPadVB.addCentered(0, -0.5, 0, 12.5, 0.9, 12.5, 0x827d74, 0.04);
+    jPadVB.addCentered(0, 0.4, 0, 4.8, 0.9, 4.8, 0x706c65, 0.04);
+    jumboRoot.add(new THREE.Mesh(jPadVB.build(), structMat));
+
+    // Jumbo vessel itself (survives intact upright!)
+    const jVesselVB = new VoxelBuilder(302);
+    const steelJumbo = [0x4c555d, 0x5c666f, 0x434b53, 0x667079];
+    jVesselVB.addCylinder(0, 2.2, 0, 1.95, 5.8, 0.42, steelJumbo, false);
+    // Heavy riveted hemispherical end caps
+    jVesselVB.addSphere(0, 2.35, 0, 1.9, 0.42, steelJumbo);
+    jVesselVB.addSphere(0, 7.9, 0, 1.9, 0.42, steelJumbo);
+    // Thick banded forged-steel reinforcing rings
+    for (const ry of [3.2, 5.1, 7.0]) {
+      jVesselVB.addCylinder(0, ry, 0, 2.15, 0.44, 0.42, [0x6e7881, 0x5a636b], true, 0.48);
+    }
+    jumboVessel = new THREE.Mesh(jVesselVB.build(), structMat);
+    jumboRoot.add(jumboVessel);
+
+    // Heavy 14.5 m steel gantry tower (collapses violently outward at t = 1.00 s!)
+    const jGantryVB = new VoxelBuilder(303);
+    const rustSteel = 0x6b5848;
+    const rustDark = 0x504237;
+    const gh = 4.6;
+    for (const [sx2, sz2] of corners) {
+      jGantryVB.addCentered(sx2 * gh, 0.4, sz2 * gh, 0.68, 13.8, 0.68, rustSteel, 0.05);
+      // Diagonal gussets
+      jGantryVB.addVoxelLine(sx2 * gh, 0.8, sz2 * gh, sx2 * gh, 7.2, -sz2 * gh, 0.28, rustDark, 0.85);
+      jGantryVB.addVoxelLine(sx2 * gh, 7.2, sz2 * gh, -sx2 * gh, 13.4, sz2 * gh, 0.28, rustDark, 0.85);
+    }
+    // Top overhead bridge girder & hoist
+    jGantryVB.addCentered(0, 13.8, -gh, 10.2, 0.95, 0.88, rustSteel, 0.04);
+    jGantryVB.addCentered(0, 13.8, gh, 10.2, 0.95, 0.88, rustSteel, 0.04);
+    jGantryVB.addCentered(-gh, 13.8, 0, 0.88, 0.95, 10.2, rustSteel, 0.04);
+    jGantryVB.addCentered(gh, 13.8, 0, 0.88, 0.95, 10.2, rustSteel, 0.04);
+    jGantryVB.addCentered(0, 14.1, 0, 1.4, 1.15, 9.6, 0x444b52, 0.04);
+    jumboGantry = new THREE.Mesh(jGantryVB.build(), structMat);
+    jumboRoot.add(jumboGantry);
+
+    // Side wooden/corrugated tool shack (shatters at t = 1.00 s)
+    const jShackVB = new VoxelBuilder(304);
+    jShackVB.addVoxelWall(-11.5, 0, 2.5, 4.4, 2.9, 5.2, 0.48, [0x927c60, 0x7f6b52, 0xa18a6d]);
+    jShackVB.addCentered(-9.3, 2.9, 5.1, 5.0, 0.34, 5.8, 0x5d646b, 0.04);
+    // Rigging warehouse & transport crane shed
+    addGableBuilding(jShackVB, -18.5, 0, -13.5, 11.5, 4.2, 7.2, [0x6e757c, 0x5e656c, 0x7c838a], [0x4c5258, 0x41464b], 0.65, { roofSteps: 5 });
+    // Generator shed & steel fuel drums
+    addGableBuilding(jShackVB, 15.0, 0, 12.0, 7.2, 3.1, 5.2, [0x968166, 0x836f56], [0x545b62, 0x484e54], 0.58, { roofSteps: 4 });
+    for (let i = 0; i < 4; i++) {
+      jShackVB.addCylinder(10.5 + i * 1.15, 0, 14.5, 0.45, 1.15, 0.25, [0x4d5a42, 0x6f4d3b], false);
+    }
+    jumboShack = new THREE.Mesh(jShackVB.build(), structMat);
+    jumboRoot.add(jumboShack);
+
+    // Heavy surviving concrete instrument pillbox & parked Jeep / flatbed trailer
+    const jBunkVB = new VoxelBuilder(305);
+    jBunkVB.addVoxelWall(12.0, 0, -18.0, 8.6, 2.8, 6.8, 0.65, [0x827e75, 0x736f67, 0x8e8980]);
+    jBunkVB.addCentered(16.3, 2.8, -14.6, 9.6, 0.8, 7.8, 0x857462, 0.05);
+    jBunkVB.addCentered(16.3, 1.5, -11.15, 3.8, 0.52, 0.28, 0x161b20, 0.01);
+    // Heavy transport flatbed trailer
+    jBunkVB.addCentered(-14.5, 0.72, 16.0, 3.4, 0.45, 9.2, 0x4a5056, 0.04);
+    for (const tz of [12.5, 14.0, 18.2, 19.6]) {
+      jBunkVB.addCentered(-16.0, 0, tz, 0.45, 0.92, 0.92, 0x1b1d1f, 0.02);
+      jBunkVB.addCentered(-13.0, 0, tz, 0.45, 0.92, 0.92, 0x1b1d1f, 0.02);
+    }
+    addWillysJeep(jBunkVB, 4.5, 0, -16.5, 'S');
+    addCargoTruck(jBunkVB, -14.0, 0, -4.0, 'E');
+    jBunkVB.addCylinder(8.0, 0, -9.0, 0.85, 1.1, 0.28, [0x7e674c, 0x26282b]);
+    jumboRoot.add(new THREE.Mesh(jBunkVB.build(), structMat));
+
+    // Small work lantern on Jumbo gantry (extinguished on blast)
+    jumboLantern = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.45), warmWindowMat);
+    jumboLantern.position.set(gh, 8.8, -gh);
+    jumboRoot.add(jumboLantern);
+
+    spawnDebrisCluster(
+      jx, jy + 7.5, jz, jy, 260, jOutX, jOutZ,
+      22, 68, 8, 32, 10.5, 0.45, 1.75,
+      [0x6b5848, 0x504237, 0x444b52, 0x927c60, 0x5d646b],
+      SITES.jumbo.distanceM, 0.25, 3.5
+    );
+
+    // =========================================================================
+    // 4. BLAST-EFFECT TEST SHEDS & WWII ARMY TRUCK (1,200 m SE)
+    // =========================================================================
+    const sy = getTerrainHeight(sx, sz, mapId) + 0.14;
+    shedsRoot = new THREE.Group();
+    shedsRoot.position.set(sx, sy, sz);
+    group.add(shedsRoot);
+
+    // Foundation slabs & sandbag wall (survive)
+    const sBaseVB = new VoxelBuilder(401);
+    sBaseVB.addCentered(0, -0.3, 0, 9.2, 0.65, 7.2, 0x847f76, 0.04);
+    sBaseVB.addCentered(-11.5, -0.3, 6.5, 8.2, 0.6, 5.8, 0x7e7971, 0.04);
+    sBaseVB.addVoxelWall(10.0, 0, -5.0, 1.2, 1.8, 6.4, 0.45, [0xa7967a, 0x96856a, 0xb2a186]); // sandbags
+    shedsRoot.add(new THREE.Mesh(sBaseVB.build(), structMat));
+
+    // Timber clapboard instrumentation house walls
+    const sHouseWallsVB = new VoxelBuilder(402);
+    const woodTan = [0xa88f6c, 0x967e5d, 0xb59c78, 0x8d7556];
+    sHouseWallsVB.addVoxelWall(-4.2, 0.35, -3.2, 8.4, 3.6, 0.35, 0.45, woodTan);
+    sHouseWallsVB.addVoxelWall(-4.2, 0.35, 2.85, 8.4, 3.6, 0.35, 0.45, woodTan);
+    sHouseWallsVB.addVoxelWall(-4.2, 0.35, -2.85, 0.35, 3.6, 5.7, 0.45, woodTan);
+    sHouseWallsVB.addVoxelWall(3.85, 0.35, -2.85, 0.35, 3.6, 5.7, 0.45, woodTan);
+    // Dark window frames
+    sHouseWallsVB.addCentered(-2.1, 1.6, 3.05, 1.4, 1.3, 0.25, 0x1a222a, 0.02);
+    sHouseWallsVB.addCentered(2.1, 1.6, 3.05, 1.4, 1.3, 0.25, 0x1a222a, 0.02);
+    sHouseWallsVB.addCentered(0, 0.35, 3.05, 1.2, 2.4, 0.25, 0x4f3d2b, 0.03);
+    shedsWalls = new THREE.Mesh(sHouseWallsVB.build(), structMat);
+    shedsRoot.add(shedsWalls);
+
+    // Stepped gabled roof (lifts & flips off at t = 2.20 s!)
+    const sRoofVB = new VoxelBuilder(403);
+    for (let step = 0; step < 7; step++) {
+      const rw = 9.4;
+      const rd = 7.4 - step * 0.98;
+      if (rd <= 0.3) break;
+      sRoofVB.addCentered(0, 3.9 + step * 0.34, 0, rw, 0.36, rd, step % 2 === 0 ? 0x5c646c : 0x6c747c, 0.04);
+    }
+    shedsRoof = new THREE.Mesh(sRoofVB.build(), structMat);
+    shedsRoot.add(shedsRoof);
+
+    // Curved stepped Quonset hut
+    const sQuonVB = new VoxelBuilder(404);
+    for (let i = 0; i <= 10; i++) {
+      const ang = (i / 10) * Math.PI;
+      const qz = 6.5 + Math.cos(ang) * 2.55;
+      const qy = 0.3 + Math.sin(ang) * 2.85;
+      sQuonVB.addCentered(-11.5, qy, qz, 7.6, 0.42, 0.56, i % 2 === 0 ? 0x626a72 : 0x535a61, 0.04);
+    }
+    sQuonVB.addVoxelWall(-15.3, 0.3, 4.2, 0.35, 2.6, 4.6, 0.45, [0x585f66, 0x4b5258]);
+    sQuonVB.addVoxelWall(-7.7, 0.3, 4.2, 0.35, 2.6, 4.6, 0.45, [0x585f66, 0x4b5258]);
+    shedsQuonset = new THREE.Mesh(sQuonVB.build(), structMat);
+    shedsRoot.add(shedsQuonset);
+
+    // Brick blast-test wall
+    const sBrickVB = new VoxelBuilder(405);
+    sBrickVB.addVoxelWall(11.0, 0, 4.0, 0.65, 5.8, 5.2, 0.45, [0x924d3b, 0x824232, 0xa25946, 0x763b2d]);
+    shedsBrickWall = new THREE.Mesh(sBrickVB.build(), structMat);
+    shedsRoot.add(shedsBrickWall);
+
+    // Parked WWII 2.5-ton CCKW Army Truck (skids & rolls sideways on impact!)
+    const sTruckVB = new VoxelBuilder(406);
+    const od = 0x4c563f;
+    const odD = 0x3b4331;
+    // 6 heavy tires
+    for (const tz of [-2.2, 0.85, 2.15]) {
+      sTruckVB.addCentered(-1.05, 0, tz, 0.46, 0.96, 0.96, 0x1a1c1e, 0.02);
+      sTruckVB.addCentered(1.05, 0, tz, 0.46, 0.96, 0.96, 0x1a1c1e, 0.02);
+    }
+    sTruckVB.addCentered(0, 0.56, 0, 2.1, 0.68, 6.2, odD, 0.04);
+    sTruckVB.addCentered(0, 1.24, -2.05, 1.9, 0.85, 1.7, od, 0.04); // hood
+    sTruckVB.addCentered(0, 1.24, -0.75, 2.0, 1.48, 1.25, od, 0.04); // cab
+    sTruckVB.addCentered(0, 1.98, -1.35, 1.65, 0.56, 0.16, 0x202b34, 0.02); // windshield
+    sTruckVB.addCentered(0, 1.24, 1.45, 2.2, 0.76, 3.6, od, 0.04); // cargo bed
+    shedsTruck = new THREE.Mesh(sTruckVB.build(), structMat);
+    shedsTruck.position.set(1.5, 0, -10.5);
+    shedsTruck.rotation.y = 0.65;
+    shedsRoot.add(shedsTruck);
+
+    // Canvas canopy (rips off truck separately!)
+    const sCanopyVB = new VoxelBuilder(407);
+    sCanopyVB.addCentered(0, 2.0, 1.45, 2.25, 1.25, 3.55, 0x6f6c53, 0.05);
+    shedsCanopy = new THREE.Mesh(sCanopyVB.build(), structMat);
+    shedsCanopy.position.copy(shedsTruck.position);
+    shedsCanopy.rotation.copy(shedsTruck.rotation);
+    shedsRoot.add(shedsCanopy);
+
+    // Nearby Willys Jeep
+    const sJeepVB = new VoxelBuilder(408);
+    addWillysJeep(sJeepVB, -9.5, 0, -8.5, 'E');
+    const shedsJeep = new THREE.Mesh(sJeepVB.build(), structMat);
+    shedsRoot.add(shedsJeep);
+
+    // Additional Test-Yard buildings!
+    // 2-story timber framing test house positioned cleanly on left flank (collapses violently outward at 2.23 s!)
+    const sTwoStoryVB = new VoxelBuilder(409);
+    addGableBuilding(sTwoStoryVB, -6.5, 0, 18.0, 9.2, 6.2, 7.6, [0xb09878, 0x9d8667, 0xbc9f7f], [0x615044, 0x52443a], 0.65, {
+      roofSteps: 6, chimney: true, porchSide: 'N',
+    });
+    shedsTwoStory = new THREE.Mesh(sTwoStoryVB.build(), structMat);
+    shedsRoot.add(shedsTwoStory);
+
+    // Second Quonset hut & cinderblock garage + brick test garage + extra 2.5t truck
+    const sExtrasVB = new VoxelBuilder(410);
+    addQuonsetHut(sExtrasVB, -18.5, 0, -15.5, 10.5, 3.1, false);
+    addGableBuilding(sExtrasVB, -22.0, 0, 16.0, 8.8, 3.6, 6.8, [0x88847c, 0x7a766e, 0x949088], [0x545b62, 0x484e54], 0.62, { roofSteps: 4 });
+    addGableBuilding(sExtrasVB, 14.0, 0, 10.5, 9.6, 3.5, 6.4, [0x8c4e3c, 0x7b4232, 0x9b5a46], [0x4c5258, 0x40454b], 0.62, { roofSteps: 4, chimney: true });
+    addWaterTower(sExtrasVB, 13.5, 0, 23.0, 7.5, 2.2, 3.4);
+    addCargoTruck(sExtrasVB, -18.0, 0, 4.0, 'N');
+    // 15 m steel telemetry mast
+    sExtrasVB.addCentered(18.0, 0, -6.0, 0.45, 15.0, 0.45, 0x6b737b, 0.03);
+    sExtrasVB.addCentered(18.0, 13.2, -6.0, 3.6, 0.18, 0.18, 0x8a939c, 0.02);
+    shedsRoot.add(new THREE.Mesh(sExtrasVB.build(), structMat));
+
+    // Tall wooden camera/observation tower (11 m, leans hard on impact!)
+    const sObsTowerVB = new VoxelBuilder(411);
+    const otx = 22.0, otz = -14.5;
+    for (const [cx, cz] of corners) {
+      sObsTowerVB.addVoxelLine(otx + cx * 2.1, 0, otz + cz * 2.1, otx + cx * 1.15, 8.6, otz + cz * 1.15, 0.28, 0x6b543c, 0.8);
+    }
+    for (const ty of [2.8, 5.6, 8.4]) {
+      const h = lerp(2.1, 1.15, ty / 8.6);
+      for (let c = 0; c < 4; c++) {
+        const [ax, az] = corners[c];
+        const [bx, bz] = corners[(c + 1) % 4];
+        sObsTowerVB.addVoxelLine(otx + ax * h, ty, otz + az * h, otx + bx * h, ty, otz + bz * h, 0.2, 0x5c4732);
+      }
+    }
+    sObsTowerVB.addCentered(otx, 8.6, otz, 3.4, 0.34, 3.4, 0x6b553f, 0.04);
+    sObsTowerVB.addCentered(otx, 8.94, otz, 2.8, 2.4, 2.8, 0x8f795c, 0.04);
+    sObsTowerVB.addCentered(otx, 11.34, otz, 3.8, 0.35, 3.8, 0x4f555c, 0.04);
+    shedsObsTower = new THREE.Mesh(sObsTowerVB.build(), structMat);
+    shedsRoot.add(shedsObsTower);
+
+    spawnDebrisCluster(
+      sx, sy + 2.6, sz, sy, 380, sOutX, sOutZ,
+      18, 56, 5, 24, 11.5, 0.38, 1.6,
+      [0xa88f6c, 0x967e5d, 0x5c646c, 0x924d3b, 0x6f6c53, 0x4f3d2b],
+      SITES.sheds.distanceM, 0.22, 3.0
+    );
+    spawnDebrisCluster(
+      sx - 11.5, sy + 2.0, sz + 6.5, sy, 120, sOutX, sOutZ,
+      14, 42, 4, 18, 6.5, 0.4, 1.35,
+      [0x626a72, 0x535a61, 0x7b838a],
+      SITES.sheds.distanceM, 0.2, 3.5
+    );
+    spawnDebrisCluster(
+      sx - 6.5, sy + 4.0, sz + 18.0, sy, 180, sOutX, sOutZ,
+      16, 48, 6, 22, 9.5, 0.42, 1.45,
+      [0xb09878, 0x9d8667, 0x615044, 0x52443a],
+      SITES.sheds.distanceM, 0.22, 3.5
+    );
+
+    // =========================================================================
+    // 5. McDONALD RANCH HOUSE & AEROMOTOR WINDMILL (3,218 m SSE)
+    // =========================================================================
+    const ry = getTerrainHeight(rx, rz, mapId) + 0.14;
+    ranchRoot = new THREE.Group();
+    ranchRoot.position.set(rx, ry, rz);
+    group.add(ranchRoot);
+
+    const rHouseVB = new VoxelBuilder(501);
+    const adobe = [0xb69a78, 0xa48867, 0xc3a98a, 0x997e5f];
+    // Main stone/adobe farmhouse (14 m x 10.5 m x 4.2 m)
+    rHouseVB.addVoxelWall(-7.0, 0, -5.2, 14.0, 4.2, 10.4, 0.65, adobe);
+    // Hipped pitched roof
+    for (let step = 0; step < 6; step++) {
+      rHouseVB.addCentered(0, 4.2 + step * 0.42, 0, 15.2 - step * 1.4, 0.44, 11.6 - step * 1.4, step % 2 === 0 ? 0x645244 : 0x56463a, 0.04);
+    }
+    // Brick chimney
+    rHouseVB.addVoxelWall(2.6, 5.8, -1.8, 1.2, 2.8, 1.2, 0.4, [0x8e4c3a, 0x7c4030]);
+    // Shaded west/south front porch & timber columns
+    rHouseVB.addCentered(0, 0, 6.8, 12.6, 0.35, 3.2, 0x78614c, 0.04);
+    rHouseVB.addCentered(0, 3.15, 6.8, 13.0, 0.32, 3.5, 0x5c4b3e, 0.04);
+    for (const px of [-5.8, -2.0, 2.0, 5.8]) {
+      rHouseVB.addCentered(px, 0.35, 8.1, 0.28, 2.85, 0.28, 0x66503c, 0.03);
+    }
+    // Window recesses
+    for (const wx2 of [-4.2, 0.0, 4.2]) {
+      rHouseVB.addCentered(wx2, 1.65, 5.25, 1.45, 1.55, 0.25, 0x182028, 0.02);
+      rHouseVB.addCentered(wx2, 1.65, -5.25, 1.45, 1.55, 0.25, 0x182028, 0.02);
+    }
+    rHouseVB.addCentered(-7.05, 1.65, -1.5, 0.25, 1.55, 1.45, 0x182028, 0.02);
+    rHouseVB.addCentered(-7.05, 1.65, 2.0, 0.25, 1.55, 1.45, 0x182028, 0.02);
+
+    // Detached stone icehouse / barn
+    rHouseVB.addVoxelWall(12.5, 0, -4.5, 6.4, 3.4, 5.6, 0.58, [0x9f876b, 0x8e775d, 0xab9275]);
+    for (let step = 0; step < 4; step++) {
+      rHouseVB.addCentered(15.7, 3.4 + step * 0.36, -1.7, 7.2 - step * 0.6, 0.38, 6.4 - step * 1.1, 0x5c4c40, 0.04);
+    }
+
+    // Wide galvanized circular water stock tank (scientists' swimming pool!)
+    rHouseVB.addCylinder(-13.5, 0, -3.5, 3.8, 1.9, 0.45, [0x889198, 0x778087, 0x969fa6], true, 0.45);
+    rHouseVB.addCylinder(-13.5, 0, -3.5, 3.35, 1.45, 0.55, [0x26444b, 0x2f5159, 0x203b41], false);
+
+    // Aeromotor Windmill lattice tower (11.5 m tall)
+    const wx = -15.5;
+    const wz = 4.2;
+    for (const [cx, cz] of corners) {
+      rHouseVB.addVoxelLine(wx + cx * 1.4, 0, wz + cz * 1.4, wx + cx * 0.35, 11.4, wz + cz * 0.35, 0.18, 0x767f87, 0.85);
+    }
+    for (let ty = 2.4; ty <= 10.2; ty += 2.6) {
+      const h = lerp(1.4, 0.35, ty / 11.4);
+      for (let c = 0; c < 4; c++) {
+        const [ax, az] = corners[c];
+        const [bx, bz] = corners[(c + 1) % 4];
+        rHouseVB.addVoxelLine(wx + ax * h, ty, wz + az * h, wx + bx * h, ty, wz + bz * h, 0.12, 0x616970);
+      }
+    }
+    // Split-rail wooden corral fences
+    for (let fx2 = -20; fx2 <= 22; fx2 += 3.5) {
+      rHouseVB.addCentered(fx2, 0, -13.5, 0.24, 1.45, 0.24, 0x6b5642, 0.04);
+    }
+    rHouseVB.addCentered(1, 0.65, -13.5, 42, 0.16, 0.14, 0x78614b, 0.03);
+    rHouseVB.addCentered(1, 1.18, -13.5, 42, 0.16, 0.14, 0x78614b, 0.03);
+
+    // Long timber bunkhouse / barracks shed
+    addGableBuilding(rHouseVB, -26.0, 0, -13.0, 16.5, 3.4, 6.2, [0x9e8566, 0x8b7457, 0xaa9171], [0x585049, 0x4a433d], 0.65, {
+      roofSteps: 5, chimney: true, porchSide: 'S', parent: ranchRoot, winMat: warmWindowMat,
+    });
+    // Open-sided hay barn & equipment lean-to
+    addGableBuilding(rHouseVB, 19.5, 0, 16.5, 11.8, 4.4, 8.2, [0x8c7154, 0x7b6349, 0x997d5e], [0x5c4f46, 0x4f433b], 0.68, { roofSteps: 6 });
+    // Stone smokehouse / well house & carriage garage
+    addGableBuilding(rHouseVB, -24.5, 0, 13.5, 5.4, 2.9, 5.0, [0xa68e71, 0x947d62], [0x5c4e42, 0x4f4238], 0.56, {
+      roofSteps: 4, chimney: true,
+    });
+    addGableBuilding(rHouseVB, 26.5, 0, -12.5, 9.5, 3.5, 6.4, [0x9e8769, 0x8b765b], [0x565c62, 0x484e54], 0.62, { roofSteps: 4 });
+    addGableBuilding(rHouseVB, 2.0, 0, -21.0, 8.2, 3.2, 5.6, [0xb09675, 0x9d8464], [0x5c4c40, 0x4f4036], 0.6, { roofSteps: 4 });
+    // Windmill pump house & cattle shelter + haystacks
+    addGableBuilding(rHouseVB, -15.5, 0, 8.8, 3.6, 2.4, 3.4, [0x9b8265, 0x887054], [0x585f66], 0.48, { roofSteps: 3 });
+    addGableBuilding(rHouseVB, -10.5, 0, -19.5, 9.2, 3.0, 5.4, [0x8b7153, 0x7a6248], [0x5c4c40], 0.6, { roofSteps: 4 });
+    rHouseVB.addCentered(-18.5, 0, -20.0, 3.2, 2.1, 2.4, 0xb89c5e, 0.06);
+    rHouseVB.addCentered(-22.2, 0, -19.6, 2.8, 1.8, 2.2, 0xab8f52, 0.06);
+    // Second & third parked vehicles
+    addWillysJeep(rHouseVB, 19.0, 0, -11.0, 'W');
+    addWillysJeep(rHouseVB, 7.5, 0, 12.0, 'N');
+    addCargoTruck(rHouseVB, 11.5, 0, 15.0, 'W');
+
+    // Map-appropriate ranch trees (pines in river valley, cottonwoods in desert)
+    const treeCoords: Array<[number, number, number]> = [
+      [-11.5, 11.0, 1.0],
+      [12.5, 9.5, 1.15],
+      [20.5, 2.0, 0.9],
+    ];
+    for (const [tx, tz, sc] of treeCoords) {
+      if (mapId === 'river_valley') {
+        rHouseVB.addCentered(tx, 0, tz, 0.6 * sc, 5.0 * sc, 0.6 * sc, 0x4b3828, 0.05);
+        for (let tier = 0; tier < 4; tier++) {
+          rHouseVB.addCylinder(tx, (2.6 + tier * 1.75) * sc, tz, (2.5 - tier * 0.45) * sc, 1.3 * sc, 0.62, [0x243b24, 0x2b462b], false);
+        }
+      } else {
+        rHouseVB.addCentered(tx, 0, tz, 0.72 * sc, 4.4 * sc, 0.72 * sc, 0x564638, 0.05);
+        rHouseVB.addSphere(tx, 5.6 * sc, tz, 2.7 * sc, 0.72, [0x4c5d3a, 0x596b44, 0x3e4d30, 0x64754d], 0.06);
+        rHouseVB.addSphere(tx + 1.2 * sc, 4.8 * sc, tz - 0.8 * sc, 1.8 * sc, 0.68, [0x4c5d3a, 0x596b44, 0x3e4d30], 0.06);
+      }
+    }
+    ranchStructures = new THREE.Mesh(rHouseVB.build(), structMat);
+    ranchRoot.add(ranchStructures);
+
+    // Spinning windmill turbine wheel
+    const wheelVB = new VoxelBuilder(502);
+    wheelVB.addCentered(0, -0.2, 0, 0.45, 0.45, 0.45, 0x4b5258);
+    for (let b = 0; b < 8; b++) {
+      const a = (b / 8) * Math.PI * 2;
+      wheelVB.addVoxelLine(0, 0, 0, Math.cos(a) * 2.1, Math.sin(a) * 2.1, 0, 0.24, 0x9aa4ac, 0.78);
+    }
+    wheelVB.addCentered(0, -0.1, 1.8, 0.14, 1.25, 2.6, 0x8b4a3a, 0.03);
+    windmillWheel = new THREE.Group();
+    windmillWheel.position.set(wx, 11.6, wz);
+    windmillWheel.add(new THREE.Mesh(wheelVB.build(), structMat));
+    ranchRoot.add(windmillWheel);
+
+    // Warm lit assembly-room window (master bedroom)
+    ranchLitWindow = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.4, 0.18), warmWindowMat);
+    ranchLitWindow.position.set(-4.2, 2.4, 5.32);
+    ranchRoot.add(ranchLitWindow);
+    ranchLitWindowW = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.4, 1.3), warmWindowMat);
+    ranchLitWindowW.position.set(-7.12, 2.4, 2.0);
+    ranchRoot.add(ranchLitWindowW);
+
+    spawnDebrisCluster(
+      rx, ry + 2.4, rz, ry, 160, rOutX, rOutZ,
+      6, 22, 2, 10, 12.0, 0.22, 0.58,
+      [0xc5dce6, 0x9bb7c4, 0x8e4c3a, 0xb69a78],
+      SITES.ranch.distanceM, 0.15, 0.65
+    );
+  }
 
   // =========================================================================
   // 6. SOUTH-10000 CONTROL BUNKER — OPPENHEIMER'S COMMAND POST (9,144 m S)
@@ -1452,67 +1483,61 @@ export function createStructuresSystem(
     remoteBeacons.push(b);
   }
 
-  // ---- West Highway Truck Stop (-4,200 m W) ----
-  {
-    const wx = SITES.weststop.x;
-    const wz = SITES.weststop.z;
-    const wy = getTerrainHeight(wx, wz, mapId) + 0.14;
-    const wGroup = new THREE.Group();
-    wGroup.position.set(wx, wy, wz);
-    group.add(wGroup);
+  // ---- West Highway Truck Stop (-4,200 m W) & North Rail Siding (4,400 m N) ----
+  if (mapId !== 'city') {
+    {
+      const wx = SITES.weststop.x;
+      const wz = SITES.weststop.z;
+      const wy = getTerrainHeight(wx, wz, mapId) + 0.14;
+      const wGroup = new THREE.Group();
+      wGroup.position.set(wx, wy, wz);
+      group.add(wGroup);
 
-    const wvb = new VoxelBuilder(740);
-    // Diner & roadside service station facing the West highway (-Z)
-    addGableBuilding(wvb, -6.0, 0, 15.0, 15.0, 3.8, 7.6, [0xa88f6e, 0x957d5e, 0xb49c7b], [0x614f43, 0x524237], 0.68, {
-      roofSteps: 5, chimney: true, porchSide: 'N', parent: wGroup, winMat: warmWindowMat,
-    });
-    // Fuel island canopy & twin red/cream pumps
-    wvb.addCentered(-6.0, 3.6, 5.2, 9.5, 0.35, 3.8, 0x944b3c, 0.04);
-    wvb.addCentered(-9.8, 0, 5.2, 0.32, 3.6, 0.32, 0xc8c0b0, 0.03);
-    wvb.addCentered(-2.2, 0, 5.2, 0.32, 3.6, 0.32, 0xc8c0b0, 0.03);
-    wvb.addCentered(-7.2, 0, 5.2, 0.65, 1.65, 0.65, 0xa8382c, 0.03);
-    wvb.addCentered(-4.8, 0, 5.2, 0.65, 1.65, 0.65, 0xa8382c, 0.03);
-    // Storage garage, bunkhouse & wooden water tank
-    addGableBuilding(wvb, 14.0, 0, 16.0, 11.5, 4.0, 7.0, [0x82878c, 0x73787d], [0x4b5157], 0.68, { roofSteps: 4 });
-    addWaterTower(wvb, 18.0, 0, 3.5, 7.5, 2.1, 3.2);
-    addCargoTruck(wvb, -16.0, 0, 6.0, 'E');
-    addCargoTruck(wvb, 5.5, 0, 8.5, 'W');
-    addWillysJeep(wvb, -1.0, 0, 10.5, 'N');
-    wGroup.add(new THREE.Mesh(wvb.build(), structMat));
-  }
-
-  // ---- North Rail Siding & Freight Depot (4,400 m N) ----
-  {
-    const nx = SITES.northsiding.x;
-    const nz = SITES.northsiding.z;
-    const ny = getTerrainHeight(nx, nz, mapId) + 0.14;
-    const nGroup = new THREE.Group();
-    nGroup.position.set(nx, ny, nz);
-    group.add(nGroup);
-
-    const nvb = new VoxelBuilder(755);
-    // Siding spur rails + timber ties along X
-    for (let tx = -38; tx <= 38; tx += 1.6) {
-      nvb.addCentered(tx, 0.06, -12.0, 0.36, 0.16, 2.8, 0x4c3b2c, 0.03);
+      const wvb = new VoxelBuilder(740);
+      addGableBuilding(wvb, -6.0, 0, 15.0, 15.0, 3.8, 7.6, [0xa88f6e, 0x957d5e, 0xb49c7b], [0x614f43, 0x524237], 0.68, {
+        roofSteps: 5, chimney: true, porchSide: 'N', parent: wGroup, winMat: warmWindowMat,
+      });
+      wvb.addCentered(-6.0, 3.6, 5.2, 9.5, 0.35, 3.8, 0x944b3c, 0.04);
+      wvb.addCentered(-9.8, 0, 5.2, 0.32, 3.6, 0.32, 0xc8c0b0, 0.03);
+      wvb.addCentered(-2.2, 0, 5.2, 0.32, 3.6, 0.32, 0xc8c0b0, 0.03);
+      wvb.addCentered(-7.2, 0, 5.2, 0.65, 1.65, 0.65, 0xa8382c, 0.03);
+      wvb.addCentered(-4.8, 0, 5.2, 0.65, 1.65, 0.65, 0xa8382c, 0.03);
+      addGableBuilding(wvb, 14.0, 0, 16.0, 11.5, 4.0, 7.0, [0x82878c, 0x73787d], [0x4b5157], 0.68, { roofSteps: 4 });
+      addWaterTower(wvb, 18.0, 0, 3.5, 7.5, 2.1, 3.2);
+      addCargoTruck(wvb, -16.0, 0, 6.0, 'E');
+      addCargoTruck(wvb, 5.5, 0, 8.5, 'W');
+      addWillysJeep(wvb, -1.0, 0, 10.5, 'N');
+      wGroup.add(new THREE.Mesh(wvb.build(), structMat));
     }
-    nvb.addCentered(0, 0.18, -12.9, 76, 0.14, 0.14, 0x5c646c, 0.02);
-    nvb.addCentered(0, 0.18, -11.1, 76, 0.14, 0.14, 0x5c646c, 0.02);
-    // Parked red-oxide freight boxcar on siding
-    nvb.addCentered(-10.0, 0.6, -12.0, 14.0, 2.9, 2.8, 0x874436, 0.05);
-    nvb.addCentered(-10.0, 3.55, -12.0, 14.3, 0.3, 3.0, 0x4f5459, 0.03);
-    // Freight depot & loading dock
-    nvb.addCentered(14.0, 0.45, -7.5, 16.0, 0.9, 4.2, 0x6c5844, 0.04);
-    addGableBuilding(nvb, 14.0, 0.9, -2.0, 15.0, 3.8, 7.2, [0x9e886b, 0x8d785d], [0x584c42, 0x4b4037], 0.68, {
-      roofSteps: 5, chimney: true, porchSide: 'N', parent: nGroup, winMat: warmWindowMat,
-    });
-    // Barracks, water tower & parked trucks
-    addGableBuilding(nvb, 16.0, 0, 14.0, 14.0, 3.4, 6.4, [0xa49074, 0x927f64], [0x4c5157], 0.68, {
-      roofSteps: 4, parent: nGroup, winMat: warmWindowMat,
-    });
-    addWaterTower(nvb, -20.0, 0, 6.0, 9.0, 2.4, 3.8);
-    addCargoTruck(nvb, 28.0, 0, -6.0, 'S');
-    addWillysJeep(nvb, 18.0, 0, 5.5, 'W');
-    nGroup.add(new THREE.Mesh(nvb.build(), structMat));
+
+    {
+      const nx = SITES.northsiding.x;
+      const nz = SITES.northsiding.z;
+      const ny = getTerrainHeight(nx, nz, mapId) + 0.14;
+      const nGroup = new THREE.Group();
+      nGroup.position.set(nx, ny, nz);
+      group.add(nGroup);
+
+      const nvb = new VoxelBuilder(755);
+      for (let tx = -38; tx <= 38; tx += 1.6) {
+        nvb.addCentered(tx, 0.06, -12.0, 0.36, 0.16, 2.8, 0x4c3b2c, 0.03);
+      }
+      nvb.addCentered(0, 0.18, -12.9, 76, 0.14, 0.14, 0x5c646c, 0.02);
+      nvb.addCentered(0, 0.18, -11.1, 76, 0.14, 0.14, 0x5c646c, 0.02);
+      nvb.addCentered(-10.0, 0.6, -12.0, 14.0, 2.9, 2.8, 0x874436, 0.05);
+      nvb.addCentered(-10.0, 3.55, -12.0, 14.3, 0.3, 3.0, 0x4f5459, 0.03);
+      nvb.addCentered(14.0, 0.45, -7.5, 16.0, 0.9, 4.2, 0x6c5844, 0.04);
+      addGableBuilding(nvb, 14.0, 0.9, -2.0, 15.0, 3.8, 7.2, [0x9e886b, 0x8d785d], [0x584c42, 0x4b4037], 0.68, {
+        roofSteps: 5, chimney: true, porchSide: 'N', parent: nGroup, winMat: warmWindowMat,
+      });
+      addGableBuilding(nvb, 16.0, 0, 14.0, 14.0, 3.4, 6.4, [0xa49074, 0x927f64], [0x4c5157], 0.68, {
+        roofSteps: 4, parent: nGroup, winMat: warmWindowMat,
+      });
+      addWaterTower(nvb, -20.0, 0, 6.0, 9.0, 2.4, 3.8);
+      addCargoTruck(nvb, 28.0, 0, -6.0, 'S');
+      addWillysJeep(nvb, 18.0, 0, 5.5, 'W');
+      nGroup.add(new THREE.Mesh(nvb.build(), structMat));
+    }
   }
 
   // ---- South Range Radar Post (14,500 m S) ----
@@ -1559,9 +1584,10 @@ export function createStructuresSystem(
     const camVB = new VoxelBuilder(785);
     for (const cam of RECORDING_CAMERAS) {
       if (cam.isAerial) continue;
-      const [cx, hOffset, cz] = cam.pos;
+      const resolved = resolveRecordingCamera(cam, mapId);
+      const [cx, hOffset, cz] = resolved.pos;
       const gy = getTerrainHeight(cx, cz, mapId) + hOffset;
-      const toGzYaw = Math.atan2(cam.lookAt[0] - cx, cam.lookAt[2] - cz);
+      const toGzYaw = Math.atan2(resolved.lookAt[0] - cx, resolved.lookAt[2] - cz);
       const cs = Math.cos(toGzYaw);
       const sn = Math.sin(toGzYaw);
       // Tripod legs / concrete pedestal
@@ -1577,11 +1603,14 @@ export function createStructuresSystem(
   }
 
   // ---- Mid-Range Relay Camp (x=-120, z=4600), East-1600 & North-800 Outposts ----
-  const fieldOutposts: Array<{ x: number; z: number; seed: number; hasBarracks?: boolean }> = [
-    { x: -120, z: 4600, seed: 801, hasBarracks: true },
-    { x: 1580, z: -320, seed: 802 },
-    { x: 0, z: -800, seed: 803 },
-  ];
+  const fieldOutposts: Array<{ x: number; z: number; seed: number; hasBarracks?: boolean }> =
+    mapId === 'city'
+      ? []
+      : [
+          { x: -120, z: 4600, seed: 801, hasBarracks: true },
+          { x: 1580, z: -320, seed: 802 },
+          { x: 0, z: -800, seed: 803 },
+        ];
   for (const op of fieldOutposts) {
     const oy = getTerrainHeight(op.x, op.z, mapId);
     const opGroup = new THREE.Group();
@@ -1975,127 +2004,143 @@ export function createStructuresSystem(
     }
 
     // ---- JUMBO (732 m) ----
-    const dtJ = t - arrivalJ;
-    const jumboEngulfed = earlyAblateR > SITES.jumbo.distanceM;
-    jumboRoot.visible = !jumboEngulfed;
-    _axis.set(-jOutZ, 0, jOutX).normalize();
-    if (dtJ <= 0 || psiJ < 1.2) {
-      jumboVessel.quaternion.identity();
-      jumboGantry.position.set(0, 0, 0);
-      jumboGantry.quaternion.identity();
-      jumboGantry.scale.set(1, 1, 1);
-      jumboShack.position.set(0, 0, 0);
-      jumboShack.quaternion.identity();
-      jumboShack.scale.set(1, 1, 1);
-      jumboLantern.visible = true;
-    } else if (psiJ < 4.0) {
-      const sway = Math.exp(-dtJ * 2.5) * Math.sin(dtJ * 10.0) * 0.14;
-      jumboGantry.quaternion.setFromAxisAngle(_axis, sway);
-      jumboGantry.position.set(0, 0, 0);
-      jumboGantry.scale.set(1, 1, 1);
-      jumboShack.position.set(0, 0, 0);
-      jumboShack.quaternion.identity();
-      jumboShack.scale.set(1, 1, 1);
-      jumboVessel.quaternion.identity();
-      jumboLantern.visible = false;
-    } else {
-      const lean = smoothstep(0, 0.5, dtJ) * 0.036 + Math.exp(-dtJ * 5.0) * Math.sin(dtJ * 24) * 0.02;
-      jumboVessel.quaternion.setFromAxisAngle(_axis, lean);
+    if (jumboRoot && jumboVessel && jumboGantry && jumboShack && jumboLantern) {
+      const dtJ = t - arrivalJ;
+      const jumboEngulfed = earlyAblateR > SITES.jumbo.distanceM;
+      jumboRoot.visible = !jumboEngulfed;
+      _axis.set(-jOutZ, 0, jOutX).normalize();
+      if (dtJ <= 0 || psiJ < 1.2) {
+        jumboVessel.quaternion.identity();
+        jumboGantry.position.set(0, 0, 0);
+        jumboGantry.quaternion.identity();
+        jumboGantry.scale.set(1, 1, 1);
+        jumboShack.position.set(0, 0, 0);
+        jumboShack.quaternion.identity();
+        jumboShack.scale.set(1, 1, 1);
+        jumboLantern.visible = true;
+      } else if (psiJ < 4.0) {
+        const sway = Math.exp(-dtJ * 2.5) * Math.sin(dtJ * 10.0) * 0.14;
+        jumboGantry.quaternion.setFromAxisAngle(_axis, sway);
+        jumboGantry.position.set(0, 0, 0);
+        jumboGantry.scale.set(1, 1, 1);
+        jumboShack.position.set(0, 0, 0);
+        jumboShack.quaternion.identity();
+        jumboShack.scale.set(1, 1, 1);
+        jumboVessel.quaternion.identity();
+        jumboLantern.visible = false;
+      } else {
+        const lean = smoothstep(0, 0.5, dtJ) * 0.036 + Math.exp(-dtJ * 5.0) * Math.sin(dtJ * 24) * 0.02;
+        jumboVessel.quaternion.setFromAxisAngle(_axis, lean);
 
-      const f = smoothstep(0, 1.35, dtJ);
-      jumboGantry.position.set(jOutX * f * 18.5, Math.sin(f * Math.PI) * 3.8 - f * 2.4, jOutZ * f * 18.5);
-      jumboGantry.quaternion.setFromAxisAngle(_axis, f * Math.PI * 0.49);
-      jumboGantry.scale.set(1 + f * 0.14, 1 - f * 0.38, 1 + f * 0.14);
+        const f = smoothstep(0, 1.35, dtJ);
+        jumboGantry.position.set(jOutX * f * 18.5, Math.sin(f * Math.PI) * 3.8 - f * 2.4, jOutZ * f * 18.5);
+        jumboGantry.quaternion.setFromAxisAngle(_axis, f * Math.PI * 0.49);
+        jumboGantry.scale.set(1 + f * 0.14, 1 - f * 0.38, 1 + f * 0.14);
 
-      const fs = smoothstep(0, 0.55, dtJ);
-      jumboShack.position.set(jOutX * fs * 11.0, -fs * 1.1, jOutZ * fs * 11.0);
-      jumboShack.quaternion.setFromAxisAngle(_axis, fs * 1.35);
-      jumboShack.scale.set(1 + fs * 0.25, Math.max(0.08, 1 - fs * 0.88), 1 + fs * 0.25);
-      jumboLantern.visible = false;
+        const fs = smoothstep(0, 0.55, dtJ);
+        jumboShack.position.set(jOutX * fs * 11.0, -fs * 1.1, jOutZ * fs * 11.0);
+        jumboShack.quaternion.setFromAxisAngle(_axis, fs * 1.35);
+        jumboShack.scale.set(1 + fs * 0.25, Math.max(0.08, 1 - fs * 0.88), 1 + fs * 0.25);
+        jumboLantern.visible = false;
+      }
     }
 
     // ---- TEST SHEDS (1,200 m) ----
-    const dtS = t - arrivalS;
-    const shedsEngulfed = earlyAblateR > SITES.sheds.distanceM;
-    shedsRoot.visible = !shedsEngulfed;
-    _axis.set(-sOutZ, 0, sOutX).normalize();
-    if (dtS <= 0 || psiS < 2.2) {
-      shedsWalls.position.set(0, 0, 0);
-      shedsWalls.quaternion.identity();
-      shedsWalls.scale.set(1, 1, 1);
-      shedsRoof.position.set(0, 0, 0);
-      shedsRoof.quaternion.identity();
-      shedsQuonset.position.set(0, 0, 0);
-      shedsQuonset.quaternion.identity();
-      shedsQuonset.scale.set(1, 1, 1);
-      shedsBrickWall.position.set(0, 0, 0);
-      shedsBrickWall.quaternion.identity();
-      shedsTruck.position.set(1.5, 0, -10.5);
-      shedsTruck.rotation.set(0, 0.65, 0);
-      shedsCanopy.position.set(1.5, 0, -10.5);
-      shedsCanopy.rotation.set(0, 0.65, 0);
-      shedsCanopy.visible = true;
-      shedsTwoStory.position.set(0, 0, 0);
-      shedsTwoStory.quaternion.identity();
-      shedsTwoStory.scale.set(1, 1, 1);
-      shedsObsTower.position.set(0, 0, 0);
-      shedsObsTower.quaternion.identity();
-    } else {
-      const sBoost = clamp(Math.sqrt(psiS / 5.5), 0.75, 2.5);
-      const fw = smoothstep(0, 0.68, dtS);
-      shedsWalls.position.set(sOutX * fw * 9.5 * sBoost, -fw * 1.4, sOutZ * fw * 9.5 * sBoost);
-      shedsWalls.quaternion.setFromAxisAngle(_axis, fw * 1.25);
-      shedsWalls.scale.set(1 + fw * 0.35, Math.max(0.12, 1 - fw * 0.86), 1 + fw * 0.35);
+    if (
+      shedsRoot &&
+      shedsWalls &&
+      shedsRoof &&
+      shedsQuonset &&
+      shedsBrickWall &&
+      shedsTruck &&
+      shedsCanopy &&
+      shedsTwoStory &&
+      shedsObsTower
+    ) {
+      const dtS = t - arrivalS;
+      const shedsEngulfed = earlyAblateR > SITES.sheds.distanceM;
+      shedsRoot.visible = !shedsEngulfed;
+      _axis.set(-sOutZ, 0, sOutX).normalize();
+      if (dtS <= 0 || psiS < 2.2) {
+        shedsWalls.position.set(0, 0, 0);
+        shedsWalls.quaternion.identity();
+        shedsWalls.scale.set(1, 1, 1);
+        shedsRoof.position.set(0, 0, 0);
+        shedsRoof.quaternion.identity();
+        shedsQuonset.position.set(0, 0, 0);
+        shedsQuonset.quaternion.identity();
+        shedsQuonset.scale.set(1, 1, 1);
+        shedsBrickWall.position.set(0, 0, 0);
+        shedsBrickWall.quaternion.identity();
+        shedsTruck.position.set(1.5, 0, -10.5);
+        shedsTruck.rotation.set(0, 0.65, 0);
+        shedsCanopy.position.set(1.5, 0, -10.5);
+        shedsCanopy.rotation.set(0, 0.65, 0);
+        shedsCanopy.visible = true;
+        shedsTwoStory.position.set(0, 0, 0);
+        shedsTwoStory.quaternion.identity();
+        shedsTwoStory.scale.set(1, 1, 1);
+        shedsObsTower.position.set(0, 0, 0);
+        shedsObsTower.quaternion.identity();
+      } else {
+        const sBoost = clamp(Math.sqrt(psiS / 5.5), 0.75, 2.5);
+        const fw = smoothstep(0, 0.68, dtS);
+        shedsWalls.position.set(sOutX * fw * 9.5 * sBoost, -fw * 1.4, sOutZ * fw * 9.5 * sBoost);
+        shedsWalls.quaternion.setFromAxisAngle(_axis, fw * 1.25);
+        shedsWalls.scale.set(1 + fw * 0.35, Math.max(0.12, 1 - fw * 0.86), 1 + fw * 0.35);
 
-      const fr = smoothstep(0, 1.9, dtS);
-      shedsRoof.position.set(sOutX * fr * 29.0 * sBoost, Math.sin(fr * Math.PI) * 11.5 - fr * 3.8, sOutZ * fr * 29.0 * sBoost);
-      shedsRoof.quaternion.setFromAxisAngle(_axis, fr * 2.45);
+        const fr = smoothstep(0, 1.9, dtS);
+        shedsRoof.position.set(sOutX * fr * 29.0 * sBoost, Math.sin(fr * Math.PI) * 11.5 - fr * 3.8, sOutZ * fr * 29.0 * sBoost);
+        shedsRoof.quaternion.setFromAxisAngle(_axis, fr * 2.45);
 
-      const fq = smoothstep(0, 0.9, dtS);
-      shedsQuonset.position.set(sOutX * fq * 4.2, -fq * 0.6, sOutZ * fq * 4.2);
-      shedsQuonset.quaternion.setFromAxisAngle(_axis, fq * 0.42);
-      shedsQuonset.scale.set(1 + fq * 0.15, Math.max(0.45, 1 - fq * 0.52), 1 + fq * 0.15);
+        const fq = smoothstep(0, 0.9, dtS);
+        shedsQuonset.position.set(sOutX * fq * 4.2, -fq * 0.6, sOutZ * fq * 4.2);
+        shedsQuonset.quaternion.setFromAxisAngle(_axis, fq * 0.42);
+        shedsQuonset.scale.set(1 + fq * 0.15, Math.max(0.45, 1 - fq * 0.52), 1 + fq * 0.15);
 
-      const fb = smoothstep(0, 1.15, dtS);
-      shedsBrickWall.position.set(sOutX * fb * 7.5, -fb * 1.6, sOutZ * fb * 7.5);
-      shedsBrickWall.quaternion.setFromAxisAngle(_axis, fb * Math.PI * 0.48);
+        const fb = smoothstep(0, 1.15, dtS);
+        shedsBrickWall.position.set(sOutX * fb * 7.5, -fb * 1.6, sOutZ * fb * 7.5);
+        shedsBrickWall.quaternion.setFromAxisAngle(_axis, fb * Math.PI * 0.48);
 
-      const ft = smoothstep(0, 1.25, dtS);
-      shedsTruck.position.set(1.5 + sOutX * ft * 8.5 * sBoost, Math.sin(ft * Math.PI) * 0.9 + ft * 0.5, -10.5 + sOutZ * ft * 8.5 * sBoost);
-      shedsTruck.rotation.set(ft * 0.2, 0.65 + ft * 0.45, ft * 1.05);
+        const ft = smoothstep(0, 1.25, dtS);
+        shedsTruck.position.set(1.5 + sOutX * ft * 8.5 * sBoost, Math.sin(ft * Math.PI) * 0.9 + ft * 0.5, -10.5 + sOutZ * ft * 8.5 * sBoost);
+        shedsTruck.rotation.set(ft * 0.2, 0.65 + ft * 0.45, ft * 1.05);
 
-      const fc = smoothstep(0, 2.6, dtS);
-      shedsCanopy.position.set(1.5 + sOutX * fc * 42.0 * sBoost, Math.sin(fc * Math.PI) * 13.0 - fc * 1.8, -10.5 + sOutZ * fc * 42.0 * sBoost);
-      shedsCanopy.rotation.set(fc * 4.2, 0.65 + fc * 3.1, fc * 5.0);
+        const fc = smoothstep(0, 2.6, dtS);
+        shedsCanopy.position.set(1.5 + sOutX * fc * 42.0 * sBoost, Math.sin(fc * Math.PI) * 13.0 - fc * 1.8, -10.5 + sOutZ * fc * 42.0 * sBoost);
+        shedsCanopy.rotation.set(fc * 4.2, 0.65 + fc * 3.1, fc * 5.0);
 
-      const f2 = smoothstep(0.05, 0.95, dtS);
-      shedsTwoStory.position.set(sOutX * f2 * 7.2 * sBoost, -f2 * 0.85, sOutZ * f2 * 7.2 * sBoost);
-      shedsTwoStory.quaternion.setFromAxisAngle(_axis, f2 * 0.36);
-      shedsTwoStory.scale.set(1 + f2 * 0.18, Math.max(0.28, 1 - f2 * 0.72), 1 + f2 * 0.18);
+        const f2 = smoothstep(0.05, 0.95, dtS);
+        shedsTwoStory.position.set(sOutX * f2 * 7.2 * sBoost, -f2 * 0.85, sOutZ * f2 * 7.2 * sBoost);
+        shedsTwoStory.quaternion.setFromAxisAngle(_axis, f2 * 0.36);
+        shedsTwoStory.scale.set(1 + f2 * 0.18, Math.max(0.28, 1 - f2 * 0.72), 1 + f2 * 0.18);
 
-      const fo = smoothstep(0, 1.1, dtS);
-      shedsObsTower.position.set(sOutX * fo * 3.5, 0, sOutZ * fo * 3.5);
-      shedsObsTower.quaternion.setFromAxisAngle(_axis, fo * 0.28 + Math.exp(-dtS * 3.5) * Math.sin(dtS * 12) * 0.08);
+        const fo = smoothstep(0, 1.1, dtS);
+        shedsObsTower.position.set(sOutX * fo * 3.5, 0, sOutZ * fo * 3.5);
+        shedsObsTower.quaternion.setFromAxisAngle(_axis, fo * 0.28 + Math.exp(-dtS * 3.5) * Math.sin(dtS * 12) * 0.08);
+      }
     }
 
     // ---- McDONALD RANCH (3,218 m) ----
-    const dtR = t - arrivalR;
-    const ranchEngulfed = earlyAblateR > SITES.ranch.distanceM;
-    ranchRoot.visible = !ranchEngulfed;
-    const baseSpin = wallTime * 1.25 + (t > 0 ? t * 0.6 : 0);
-    const blastSpin = dtR > 0 ? (1 - Math.exp(-dtR * 0.8)) * clamp(psiR * 12.0, 2.0, 28.0) : 0;
-    windmillWheel.rotation.z = -(baseSpin + blastSpin);
-    windmillWheel.rotation.x = dtR > 0 && psiR > 0.5 ? smoothstep(0, 0.5, dtR) * 0.22 + Math.exp(-dtR * 2.5) * Math.sin(dtR * 12) * 0.12 : 0;
-    ranchLitWindow.visible = dtR < 0.05 || psiR < 0.4;
-    ranchLitWindowW.visible = dtR < 0.05 || psiR < 0.4;
-    if (dtR > 0 && psiR >= 4.5) {
-      const fr = smoothstep(0, 1.1, dtR);
-      _axis.set(-rOutZ, 0, rOutX).normalize();
-      ranchStructures.scale.set(1 + fr * 0.15, Math.max(0.35, 1 - fr * 0.62), 1 + fr * 0.15);
-      ranchStructures.quaternion.setFromAxisAngle(_axis, fr * 0.22);
-    } else {
-      ranchStructures.scale.set(1, 1, 1);
-      ranchStructures.quaternion.identity();
+    if (ranchRoot && ranchStructures && windmillWheel && ranchLitWindow && ranchLitWindowW) {
+      const dtR = t - arrivalR;
+      const ranchEngulfed = earlyAblateR > SITES.ranch.distanceM;
+      ranchRoot.visible = !ranchEngulfed;
+      const baseSpin = wallTime * 1.25 + (t > 0 ? t * 0.6 : 0);
+      const blastSpin = dtR > 0 ? (1 - Math.exp(-dtR * 0.8)) * clamp(psiR * 12.0, 2.0, 28.0) : 0;
+      windmillWheel.rotation.z = -(baseSpin + blastSpin);
+      windmillWheel.rotation.x = dtR > 0 && psiR > 0.5 ? smoothstep(0, 0.5, dtR) * 0.22 + Math.exp(-dtR * 2.5) * Math.sin(dtR * 12) * 0.12 : 0;
+      ranchLitWindow.visible = dtR < 0.05 || psiR < 0.4;
+      ranchLitWindowW.visible = dtR < 0.05 || psiR < 0.4;
+      if (dtR > 0 && psiR >= 4.5) {
+        const fr = smoothstep(0, 1.1, dtR);
+        _axis.set(-rOutZ, 0, rOutX).normalize();
+        ranchStructures.scale.set(1 + fr * 0.15, Math.max(0.35, 1 - fr * 0.62), 1 + fr * 0.15);
+        ranchStructures.quaternion.setFromAxisAngle(_axis, fr * 0.22);
+      } else {
+        ranchStructures.scale.set(1, 1, 1);
+        ranchStructures.quaternion.identity();
+      }
     }
 
     // ---- SOUTH-10000 (9,144 m) ----

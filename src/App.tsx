@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { HudSnapshot, TrinityEngine } from './sim/engine';
-import { PEOPLE_CATALOG, PersonStatus } from './sim/people';
+import { PersonStatus, getPeopleForMap } from './sim/people';
 import {
   MAP_OPTIONS,
   MapId,
@@ -29,12 +29,13 @@ import {
   TIME_SCALE_OPTIONS,
   TIMELINE_TICKS,
   TimeScaleMode,
-  VANTAGE_POINTS,
   VantageId,
   clamp,
   formatDistance,
   formatMWTClock,
   formatTPlus,
+  getVantagePointsForMap,
+  resolveRecordingCamera,
   sliderToTime,
   timeToSlider,
 } from './sim/physics';
@@ -59,7 +60,7 @@ function formatScale(s: number): string {
   return `${s.toFixed(1)}×`;
 }
 
-const PEOPLE_SITES = Array.from(new Set(PEOPLE_CATALOG.map((person) => person.site)));
+const INITIAL_DESERT_PEOPLE = getPeopleForMap('desert');
 
 function statusBadgeMeta(status: PersonStatus): {
   label: string;
@@ -122,7 +123,7 @@ const INITIAL_HUD: HudSnapshot = {
   possessedCause: null,
   hoveredPerson: null,
   casualties: {
-    alive: PEOPLE_CATALOG.length,
+    alive: INITIAL_DESERT_PEOPLE.length,
     injured: 0,
     dead: 0,
     vaporized: 0,
@@ -171,6 +172,8 @@ export function App() {
   const topRightMenuRef = useRef<HTMLDivElement | null>(null);
   const simTimeRef = useRef(-3.0);
   simTimeRef.current = hud.t;
+  const mapIdRef = useRef<MapId>(hud.mapId);
+  mapIdRef.current = hud.mapId;
 
   useEffect(() => {
     const el = mountRef.current;
@@ -344,9 +347,11 @@ export function App() {
       } else if (
         !engineRef.current?.isPossessing() &&
         !engineRef.current?.isFlying() &&
-        /^[0-9savSAV]$/.test(e.key)
+        /^[0-9savkewngSAVKEWNG]$/.test(e.key)
       ) {
-        const vp = VANTAGE_POINTS.find((v) => v.key.toLowerCase() === e.key.toLowerCase());
+        const vp = getVantagePointsForMap(mapIdRef.current).find(
+          (v) => v.key.toLowerCase() === e.key.toLowerCase()
+        );
         if (vp) engineRef.current?.setVantage(vp.id);
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         if (engineRef.current?.isPossessing() || engineRef.current?.isFlying()) return;
@@ -370,7 +375,12 @@ export function App() {
   const activeRecDef = hud.activeRecCamId
     ? RECORDING_CAMERAS.find((c) => c.id === hud.activeRecCamId) ?? null
     : null;
+  const activeRecMeta = activeRecDef ? resolveRecordingCamera(activeRecDef, hud.mapId) : null;
   const pipCamDef = RECORDING_CAMERAS.find((c) => c.id === hud.pipCamId) ?? RECORDING_CAMERAS[0];
+  const pipCamMeta = resolveRecordingCamera(pipCamDef, hud.mapId);
+  const mapVantages = getVantagePointsForMap(hud.mapId);
+  const mapPeople = getPeopleForMap(hud.mapId);
+  const mapPeopleSites = Array.from(new Set(mapPeople.map((person) => person.site)));
   const casualtyCount = hud.casualties.injured + hud.casualties.dead + hud.casualties.vaporized;
 
   // Phase badge styling
@@ -423,7 +433,7 @@ export function App() {
       )}
 
       {/* Full-Screen Archival Recording Camera CRT Viewfinder Banner */}
-      {activeRecDef && (
+      {activeRecDef && activeRecMeta && (
         <div className="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5">
           <div className="pointer-events-auto hud-glass flex items-center gap-2.5 rounded-md border border-white/20 px-3 py-1.5 font-mono-tech text-[10px] tracking-wider">
             <span className="flex items-center gap-1.5 text-red-400 font-semibold">
@@ -431,9 +441,9 @@ export function App() {
               REC
             </span>
             <span className="text-stone-100 font-semibold">{activeRecDef.code}</span>
-            <span className="text-amber-200">{activeRecDef.label}</span>
+            <span className="text-amber-200">{activeRecMeta.label}</span>
             <span className="hidden sm:inline text-stone-400">
-              {activeRecDef.resW}×{activeRecDef.resH} · {activeRecDef.fpsLabel}
+              {activeRecDef.resW}×{activeRecDef.resH} · {activeRecMeta.fpsLabel}
             </span>
             {hud.recSignalLost && (
               <span className="rounded bg-red-500/25 border border-red-400/50 px-1.5 py-0.5 text-[9px] text-red-200">
@@ -649,15 +659,15 @@ export function App() {
                 <span className="font-mono-tech text-[9px] text-stone-400">
                   {hud.detonated
                     ? `${hud.casualties.alive} OK · ${casualtyCount} CAS`
-                    : `${PEOPLE_CATALOG.length} WALKERS`}
+                    : `${mapPeople.length} WALKERS`}
                 </span>
               </div>
-              {PEOPLE_SITES.map((site) => (
+              {mapPeopleSites.map((site) => (
                 <div key={site} className="mt-1">
                   <div className="border-t border-white/10 px-2 pt-2 pb-1 font-mono-tech text-[9px] tracking-[0.11em] text-amber-200/85 uppercase">
                     {site}
                   </div>
-                  {PEOPLE_CATALOG.filter((person) => person.site === site).map((person) => {
+                  {mapPeople.filter((person) => person.site === site).map((person) => {
                     const pStatus = hud.peopleStates[person.id]?.status ?? 'alive';
                     const meta = statusBadgeMeta(pStatus);
                     return (
@@ -718,6 +728,7 @@ export function App() {
               </div>
               <div className="mt-1 space-y-1">
                 {RECORDING_CAMERAS.map((cam) => {
+                  const meta = resolveRecordingCamera(cam, hud.mapId);
                   const isFull = hud.activeRecCamId === cam.id;
                   const isPip = hud.pipEnabled && hud.pipCamId === cam.id && !hud.activeRecCamId;
                   return (
@@ -736,10 +747,10 @@ export function App() {
                       >
                         <div className="flex items-center gap-1.5 font-mono-tech text-[10px] text-stone-100">
                           <span className="text-amber-300">{cam.code}</span>
-                          <span className="truncate font-medium">{cam.label}</span>
+                          <span className="truncate font-medium">{meta.label}</span>
                         </div>
                         <div className="font-mono-tech text-[9px] text-stone-400">
-                          {cam.resW}×{cam.resH} · {cam.fpsLabel}
+                          {cam.resW}×{cam.resH} · {meta.fpsLabel}
                         </div>
                       </button>
                       <button
@@ -854,7 +865,7 @@ export function App() {
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />
               <span className="truncate text-amber-200 font-medium">
-                {pipCamDef.code} · {pipCamDef.label}
+                {pipCamDef.code} · {pipCamMeta.label}
               </span>
             </div>
             <div className="flex items-center gap-0.5 shrink-0">
@@ -1033,7 +1044,7 @@ export function App() {
 
         {/* Row 1: Historical Vantage Point Chips */}
         <div className="pointer-events-auto hud-glass rounded-lg p-1 flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar">
-          {VANTAGE_POINTS.map((vp) => {
+          {mapVantages.map((vp) => {
             const active =
               !hud.possessedId && !hud.flightActive && !hud.activeRecCamId && hud.vantageId === vp.id;
             return (
@@ -1041,7 +1052,7 @@ export function App() {
                 key={vp.id}
                 type="button"
                 onClick={() => handleVantage(vp.id)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md whitespace-nowrap transition-all cursor-pointer border ${
+                className={`flex items-center gap-1.5 px-2 py-1.5 rounded-md whitespace-nowrap transition-all cursor-pointer border ${
                   active
                     ? 'bg-amber-400/18 border-amber-300/45 text-amber-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
                     : 'bg-transparent border-transparent text-stone-300 hover:text-stone-50 hover:bg-white/7'
